@@ -27,6 +27,8 @@ import tiameds.pharmabackend.service.impl.financialReport.export.ReportTableWrit
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.sql.Date;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -61,7 +63,8 @@ public class CurrentStockSummaryServiceImpl implements CurrentStockSummaryServic
 
     private static final List<String> EXPORT_HEADERS = List.of(
             "Product Name", "Pharmacy / Warehouse", "Location Type", "Batch No", "Expiry Date",
-            "Closing Stock", "Damaged Stock", "Expired Stock", "Available Stock");
+            "Purchase Price", "MRP", "Closing Stock", "Damaged Stock", "Expired Stock", "Available Stock",
+            "Cost Price", "Selling Price");
 
     // Stock Status dropdown -> condition on the computed row.
     private static final Map<String, String> STOCK_STATUS_CONDITIONS = Map.of(
@@ -72,15 +75,19 @@ public class CurrentStockSummaryServiceImpl implements CurrentStockSummaryServic
             "EXPIRED_STOCK_HELD", " AND expired_stock > 0");
 
     // Whitelist of sortable columns: the client sends the key, never SQL.
-    private static final Map<String, String> SORT_COLUMNS = Map.of(
-            "locationName", "location_name",
-            "productName", "product_name",
-            "batchNo", "batch_number",
-            "expiryDate", "expiry_date",
-            "closingStock", "closing_stock",
-            "damagedStock", "damaged_stock",
-            "expiredStock", "expired_stock",
-            "availableStock", "available_stock");
+    private static final Map<String, String> SORT_COLUMNS = Map.ofEntries(
+            Map.entry("locationName", "location_name"),
+            Map.entry("productName", "product_name"),
+            Map.entry("batchNo", "batch_number"),
+            Map.entry("expiryDate", "expiry_date"),
+            Map.entry("purchasePrice", "purchase_price"),
+            Map.entry("mrp", "mrp"),
+            Map.entry("closingStock", "closing_stock"),
+            Map.entry("damagedStock", "damaged_stock"),
+            Map.entry("expiredStock", "expired_stock"),
+            Map.entry("availableStock", "available_stock"),
+            Map.entry("costPrice", "cost_price"),
+            Map.entry("sellingPrice", "selling_price"));
 
     @PersistenceContext
     private EntityManager entityManager;
@@ -209,8 +216,10 @@ public class CurrentStockSummaryServiceImpl implements CurrentStockSummaryServic
                             writer.row(Arrays.asList(
                                     row.getProductName(), row.getLocationName(), row.getLocationType(),
                                     row.getBatchNo(), row.getExpiryDate(),
+                                    row.getPurchasePrice(), row.getMrp(),
                                     row.getClosingStock(), row.getDamagedStock(),
-                                    row.getExpiredStock(), row.getAvailableStock()));
+                                    row.getExpiredStock(), row.getAvailableStock(),
+                                    row.getCostPrice(), row.getSellingPrice()));
                         }
 
                         if (batch.isEmpty()) {
@@ -307,11 +316,16 @@ public class CurrentStockSummaryServiceImpl implements CurrentStockSummaryServic
     }
 
 
-    // Every pharmacy in the organization for a SUPER ADMIN, otherwise the
-    // ones mapped to the user.
+    // Every pharmacy in the organization for a SUPER ADMIN or a WAREHOUSE MANAGER,
+    // otherwise the ones mapped to the user. A warehouse manager is mapped to
+    // warehouses, not pharmacies, but supplies the organization's pharmacies, so
+    // this report lets them see those pharmacies' stock too.
     private List<String> accessiblePharmacyIds(UserDetails user) {
 
-        if (locationContextResolver.isSuperAdmin(user) && user.getOrganization() != null) {
+        boolean orgWide = locationContextResolver.isSuperAdmin(user)
+                || locationContextResolver.isWarehouseManager(user);
+
+        if (orgWide && user.getOrganization() != null) {
             return pharmacyDetailsRepository
                     .findAllByOrganization_OrganizationIdOrderByPharmacyCity(
                             user.getOrganization().getOrganizationId())
@@ -557,6 +571,8 @@ public class CurrentStockSummaryServiceImpl implements CurrentStockSummaryServic
                            s.batch_id,
                            b.batch_number,
                            b.expiry_date,
+                           CAST(b.purchase_price_per_unit AS NUMERIC) AS purchase_price,
+                           CAST(b.mrp_per_unit AS NUMERIC)            AS mrp,
                            s.on_hand + s.damaged_qty AS closing_stock,
                            s.damaged_qty             AS damaged_stock,
                            CASE WHEN b.expiry_date < :asOfDate THEN s.on_hand ELSE 0 END AS expired_stock,
@@ -572,7 +588,10 @@ public class CurrentStockSummaryServiceImpl implements CurrentStockSummaryServic
                       %3$s
                 ),
                 report AS (
-                    SELECT * FROM base WHERE 1 = 1 %4$s
+                    SELECT base.*,
+                           purchase_price * available_stock AS cost_price,
+                           mrp * available_stock            AS selling_price
+                    FROM base WHERE 1 = 1 %4$s
                 )
                 """.formatted(
                 String.join("UNION ALL\n", invParts),
@@ -632,7 +651,9 @@ public class CurrentStockSummaryServiceImpl implements CurrentStockSummaryServic
         // stable when several rows share the same sort value.
         Query query = nativeQuery(reportSql + """
                 SELECT location_type, location_name, product_name, batch_number, expiry_date,
-                       closing_stock, damaged_stock, expired_stock, available_stock
+                       purchase_price, mrp,
+                       closing_stock, damaged_stock, expired_stock, available_stock,
+                       cost_price, selling_price
                 FROM report
                 ORDER BY %s %s NULLS LAST, location_id, product_id, batch_id
                 LIMIT :limit OFFSET :offset
@@ -651,10 +672,14 @@ public class CurrentStockSummaryServiceImpl implements CurrentStockSummaryServic
             dto.setProductName((String) r[2]);
             dto.setBatchNo((String) r[3]);
             dto.setExpiryDate(toLocalDate(r[4]));
-            dto.setClosingStock(toLong(r[5]));
-            dto.setDamagedStock(toLong(r[6]));
-            dto.setExpiredStock(toLong(r[7]));
-            dto.setAvailableStock(toLong(r[8]));
+            dto.setPurchasePrice(toAmount(r[5]));
+            dto.setMrp(toAmount(r[6]));
+            dto.setClosingStock(toLong(r[7]));
+            dto.setDamagedStock(toLong(r[8]));
+            dto.setExpiredStock(toLong(r[9]));
+            dto.setAvailableStock(toLong(r[10]));
+            dto.setCostPrice(toAmount(r[11]));
+            dto.setSellingPrice(toAmount(r[12]));
             rows.add(dto);
         }
 
@@ -684,6 +709,17 @@ public class CurrentStockSummaryServiceImpl implements CurrentStockSummaryServic
             return date;
         }
         return ((Date) value).toLocalDate();
+    }
+
+
+    // Prices are shown to 2 decimals; null when the batch has no price.
+    private static BigDecimal toAmount(Object value) {
+
+        if (value == null) {
+            return null;
+        }
+        BigDecimal amount = value instanceof BigDecimal bd ? bd : new BigDecimal(value.toString());
+        return amount.setScale(2, RoundingMode.HALF_UP);
     }
 
 
