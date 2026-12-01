@@ -31,6 +31,10 @@ public class CurrentStockSummaryController {
      * as of a date. Damaged stock covers units reported damaged on a received
      * distribution (not yet returned) plus units written off as damaged by a
      * DECREASE stock adjustment.
+     * Each row also carries the batch's per-unit Purchase Price and MRP
+     * (sortBy=purchasePrice / sortBy=mrp), plus
+     *   costPrice    = purchasePrice * availableStock (sortBy=costPrice)
+     *   sellingPrice = mrp * availableStock           (sortBy=sellingPrice).
      * Multi-select params accept repeats (?pharmacyIds=A&pharmacyIds=B)
      * or a comma list (?pharmacyIds=A,B).
      */

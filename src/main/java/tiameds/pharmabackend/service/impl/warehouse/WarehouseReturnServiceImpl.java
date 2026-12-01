@@ -238,21 +238,26 @@ public class WarehouseReturnServiceImpl implements WarehouseReturnService {
                  * - validate available stock
                  * - decrease pharmacy inventory
                  * - create inventory audit
+                 *
+                 * Damaged lines are skipped: damaged units never entered
+                 * pharmacy inventory, so there is nothing to deduct.
                  */
-                pharmacyAdjuster.decrement(
-                        new StockAdjustment(
-                                pharmacyId,
-                                detail.getProduct(),
-                                batch.getPackagingDetails(),
-                                batch,
-                                returnQuantity,
-                                TransactionType.STOCK_RETURN,
-                                null,
-                                null,
-                                actor,
-                                now
-                        )
-                );
+                if (!isDamagedReturnLine(detail)) {
+                    pharmacyAdjuster.decrement(
+                            new StockAdjustment(
+                                    pharmacyId,
+                                    detail.getProduct(),
+                                    batch.getPackagingDetails(),
+                                    batch,
+                                    returnQuantity,
+                                    TransactionType.STOCK_RETURN,
+                                    null,
+                                    null,
+                                    actor,
+                                    now
+                            )
+                    );
+                }
 
                 /*
                  * Since this return is immediately submitted,
@@ -746,6 +751,16 @@ public class WarehouseReturnServiceImpl implements WarehouseReturnService {
                                 + product.getProductId());
             }
 
+            detail.setDispatchQuantity(quantity);
+            detail.setModifiedBy(actor);
+            detail.setModifiedAt(now);
+
+            // Damaged units never entered pharmacy inventory, so there is
+            // nothing to deduct for a damaged return line.
+            if (isDamagedReturnLine(detail)) {
+                continue;
+            }
+
             pharmacyAdjuster.decrement(
                     new StockAdjustment(
                             pharmacyId,
@@ -760,11 +775,14 @@ public class WarehouseReturnServiceImpl implements WarehouseReturnService {
                             now
                     )
             );
-
-            detail.setDispatchQuantity(quantity);
-            detail.setModifiedBy(actor);
-            detail.setModifiedAt(now);
         }
+    }
+
+    // A return line raised against a damaged distribution line carries damaged
+    // stock. Damaged units are never added to pharmacy inventory on receipt, so
+    // such a line moves no inventory on either side of the return.
+    private boolean isDamagedReturnLine(WarehouseReturnDetails detail) {
+        return detail.getDistributionLine() != null;
     }
 
     @Override
@@ -840,7 +858,9 @@ public class WarehouseReturnServiceImpl implements WarehouseReturnService {
             detail.setModifiedBy(actor);
             detail.setModifiedAt(now);
 
-            if (line.getReceivedQuantity() == 0) {
+            // Damaged lines are recorded as received but not added to warehouse
+            // inventory, so damaged units never become usable warehouse stock.
+            if (line.getReceivedQuantity() == 0 || isDamagedReturnLine(detail)) {
                 continue;
             }
 
