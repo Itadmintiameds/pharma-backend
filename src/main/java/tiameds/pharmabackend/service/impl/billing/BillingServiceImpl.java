@@ -12,13 +12,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import tiameds.pharmabackend.context.CurrentPharmacyContext;
+import tiameds.pharmabackend.dto.common.PageResponse;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.dto.billing.BillingDetailsDto;
 import tiameds.pharmabackend.dto.billing.BillingDto;
 import tiameds.pharmabackend.dto.billing.BillingPaymentDto;
@@ -119,13 +127,57 @@ public class BillingServiceImpl implements BillingService {
 
 
     @Override
-    public List<BillingDto> getAllBillings(UserDetails user) {
+    public PageResponse<BillingDto> getAllBillings(UserDetails user, int page, int size, String search) {
 
         BillingContext context = resolveContext(user);
 
-        return toDtosWithReturns(
-                billingRepository.findByPharmacy_PharmacyId(context.pharmacyId()),
-                context.pharmacyId());
+        Page<Billing> billings = billingRepository.findAll(
+                billingListSpec(context.pharmacyId(), FuzzySearch.normalize(search)),
+                PageResponse.request(page, size, Sort.by(Sort.Direction.DESC, "billingId")));
+
+        return PageResponse.of(billings, toDtosWithReturns(billings.getContent()));
+    }
+
+
+    // Bills of one pharmacy, optionally narrowed by the search term. The
+    // customer and doctor shown on each row are fetched with the bill, except
+    // in the count query, where only the joins the search needs are made.
+    // (Hibernate's fetch is also a join, so it can be searched on.)
+    @SuppressWarnings("unchecked")
+    private static Specification<Billing> billingListSpec(String pharmacyId, String term) {
+
+        return (root, query, cb) -> {
+
+            boolean countQuery = Long.class.equals(query.getResultType())
+                    || long.class.equals(query.getResultType());
+
+            Join<Billing, CustomerManagement> customer;
+            Join<Billing, DoctorDetails> doctor;
+
+            if (countQuery) {
+                customer = root.join("customer", JoinType.LEFT);
+                doctor = root.join("doctor", JoinType.LEFT);
+            } else {
+                customer = (Join<Billing, CustomerManagement>) root.<Billing, CustomerManagement>fetch("customer", JoinType.LEFT);
+                doctor = (Join<Billing, DoctorDetails>) root.<Billing, DoctorDetails>fetch("doctor", JoinType.LEFT);
+            }
+
+            Predicate inPharmacy = cb.equal(root.get("pharmacy").get("pharmacyId"), pharmacyId);
+
+            if (term.isEmpty()) {
+                return inPharmacy;
+            }
+
+            return cb.and(inPharmacy, FuzzySearch.anyContains(
+                    cb,
+                    term,
+                    root.get("billNo"),
+                    root.get("opIpNumber"),
+                    customer.get("customerName"),
+                    customer.get("customerPhoneNo"),
+                    customer.get("patientNumber"),
+                    doctor.get("doctorName")));
+        };
     }
 
 
@@ -143,34 +195,36 @@ public class BillingServiceImpl implements BillingService {
         return toDtosWithReturns(
                 billingRepository.findByPharmacy_PharmacyIdAndCustomer_CustomerPhoneNoOrderByBillingIdDesc(
                         context.pharmacyId(),
-                        phoneNo.trim()),
-                context.pharmacyId());
+                        phoneNo.trim()));
     }
 
 
-    // Maps bills of one pharmacy with returnedQuantity filled on each line.
-    private List<BillingDto> toDtosWithReturns(List<Billing> billings, String pharmacyId) {
+    // Maps bills with returnedQuantity filled on each line and their sales
+    // return summary. Returns are read only for the given bills.
+    private List<BillingDto> toDtosWithReturns(List<Billing> billings) {
 
         if (billings.isEmpty()) {
             return new ArrayList<>();
         }
 
-        // Returned quantities for every bill of the pharmacy in one query,
-        // keyed by bill, rather than one query per bill.
+        List<Long> billingIds = billings.stream().map(Billing::getBillingId).toList();
+
+        // Returned quantities for all the given bills in one query, keyed by
+        // bill, rather than one query per bill.
         Map<Long, Map<ReturnKey, Long>> returnedByBill = new HashMap<>();
 
-        for (Object[] row : salesReturnDetailsRepository.sumReturnedQuantityByPharmacy(
-                pharmacyId, SalesReturnStatus.COMPLETED)) {
+        for (Object[] row : salesReturnDetailsRepository.sumReturnedQuantityByBillingIds(
+                billingIds, SalesReturnStatus.COMPLETED)) {
 
             returnedByBill
                     .computeIfAbsent((Long) row[0], id -> new HashMap<>())
                     .put(new ReturnKey((String) row[1], (String) row[2]), toLong(row[3]));
         }
 
-        // Sales return documents of the pharmacy, grouped by bill.
+        // Sales return documents of the given bills, grouped by bill.
         Map<Long, List<SalesReturn>> salesReturnsByBill = new HashMap<>();
 
-        for (SalesReturn salesReturn : salesReturnRepository.findAllByPharmacyIdOrderBySalesReturnIdAsc(pharmacyId)) {
+        for (SalesReturn salesReturn : salesReturnRepository.findAllByBilling_BillingIdInOrderBySalesReturnIdAsc(billingIds)) {
             if (salesReturn.getBilling() != null) {
                 salesReturnsByBill
                         .computeIfAbsent(salesReturn.getBilling().getBillingId(), id -> new ArrayList<>())

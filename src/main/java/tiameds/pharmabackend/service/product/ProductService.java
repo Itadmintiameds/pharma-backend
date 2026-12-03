@@ -1,5 +1,6 @@
 package tiameds.pharmabackend.service.product;
 
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.product.AddPackageRequest;
 import tiameds.pharmabackend.dto.product.BatchDetailsDto;
 import tiameds.pharmabackend.dto.product.BatchStockDto;
@@ -22,8 +23,10 @@ public interface ProductService {
     ProductDetailsDto getProductById(String productId);
     void deleteProduct(String productId);
 
-    // API 1: all products of the current pharmacy with stock + expiry status
-    List<ProductStockSummaryDto> getProductStockSummaries();
+    // API 1: products of the current pharmacy with stock + expiry status, one page
+    // at a time by product name. search matches product and brand name, ignoring
+    // case, spaces and punctuation.
+    PageResponse<ProductStockSummaryDto> getProductStockSummaries(int page, int size, String search);
 
     // API 1 (org catalog): all products of the caller's organization, each with the
     // stock held at the caller's current location, ordered by stock descending

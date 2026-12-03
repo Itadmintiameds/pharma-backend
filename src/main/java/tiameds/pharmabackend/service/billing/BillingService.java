@@ -4,6 +4,7 @@ import org.springframework.web.multipart.MultipartFile;
 import tiameds.pharmabackend.dto.billing.BillingDto;
 import tiameds.pharmabackend.dto.billing.BillingPaymentDto;
 import tiameds.pharmabackend.dto.billing.PrescriptionUploadDto;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.entity.UserDetails;
 
 import java.util.List;
@@ -12,7 +13,9 @@ public interface BillingService {
 
     BillingDto createBilling(BillingDto billingDto, UserDetails user);
 
-    List<BillingDto> getAllBillings(UserDetails user);
+    // Newest first. search matches bill no, OP/IP no, patient name / phone /
+    // number and doctor name, ignoring case, spaces and punctuation.
+    PageResponse<BillingDto> getAllBillings(UserDetails user, int page, int size, String search);
 
     List<BillingDto> getAllBillingsByPhoneNumber(String phoneNo, UserDetails user);
 

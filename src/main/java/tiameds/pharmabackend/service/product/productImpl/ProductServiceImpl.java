@@ -1,6 +1,11 @@
 package tiameds.pharmabackend.service.product.productImpl;
 
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -8,7 +13,9 @@ import org.springframework.transaction.annotation.Transactional;
 import tiameds.pharmabackend.context.CurrentPharmacyContext;
 import tiameds.pharmabackend.context.LocationContext;
 import tiameds.pharmabackend.context.LocationContextResolver;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.product.*;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.entity.PharmacyDetails;
 import tiameds.pharmabackend.entity.PharmacyOrganization;
 import tiameds.pharmabackend.entity.UserDetails;
@@ -569,24 +576,78 @@ public class ProductServiceImpl implements ProductService {
     // ===== API 1: products of the current pharmacy with stock + expiry status =====
     @Override
     @Transactional(readOnly = true)
-    public List<ProductStockSummaryDto> getProductStockSummaries() {
+    public PageResponse<ProductStockSummaryDto> getProductStockSummaries(int page, int size, String search) {
 
         LocationContext loc = currentLocation();
 
+        Page<ProductDetails> products = productRepo.findAll(
+                stockSummarySpec(loc, FuzzySearch.normalize(search)),
+                PageResponse.request(page, size, Sort.by("productName", "productId")));
+
         // Stock lives in inventory rows (pharma_inventory or pharma_warehouse_inventory),
-        // not on the batch -> load the location's stock rows once and group by product.
+        // not on the batch -> load the stock rows of this page's products once and
+        // group by product.
         Map<String, List<StockRow>> stockByProduct =
-                stockRowsForLocation(loc)
+                stockRowsForProducts(loc, products.getContent())
                         .stream()
                         .filter(row -> row.product() != null)
                         .collect(Collectors.groupingBy(row -> row.product().getProductId()));
 
-        return productsForLocation(loc)
-                .stream()
-                .map(product -> toStockSummary(
-                        product,
-                        stockByProduct.getOrDefault(product.getProductId(), List.of())))
-                .collect(Collectors.toList());
+        return PageResponse.of(
+                products,
+                products.getContent()
+                        .stream()
+                        .map(product -> toStockSummary(
+                                product,
+                                stockByProduct.getOrDefault(product.getProductId(), List.of())))
+                        .toList());
+    }
+
+    // Products assorted to the location (pharmacy or warehouse), optionally
+    // narrowed by the search term on product and brand name. The category shown
+    // on each row is fetched with the product, except in the count query.
+    private static Specification<ProductDetails> stockSummarySpec(LocationContext loc, String term) {
+
+        return (root, query, cb) -> {
+
+            boolean countQuery = Long.class.equals(query.getResultType())
+                    || long.class.equals(query.getResultType());
+
+            if (!countQuery) {
+                root.fetch("productCategory", JoinType.LEFT);
+            }
+
+            Predicate atLocation = loc.isWarehouse()
+                    ? cb.equal(root.join("warehouses").get("warehouseId"), loc.getLocationId())
+                    : cb.equal(root.join("pharmacies").get("pharmacyId"), loc.getLocationId());
+
+            if (term.isEmpty()) {
+                return atLocation;
+            }
+
+            return cb.and(atLocation, FuzzySearch.anyContains(
+                    cb,
+                    term,
+                    root.get("productName"),
+                    root.get("brandName")));
+        };
+    }
+
+    // Stock rows at the location for the given products only.
+    private List<StockRow> stockRowsForProducts(LocationContext loc, List<ProductDetails> products) {
+
+        if (products.isEmpty()) {
+            return List.of();
+        }
+
+        List<String> productIds = products.stream().map(ProductDetails::getProductId).toList();
+
+        if (loc.isWarehouse()) {
+            return warehouseInventoryRepo.findStockForProducts(loc.getLocationId(), productIds)
+                    .stream().map(StockRow::of).collect(Collectors.toList());
+        }
+        return inventoryRepo.findStockForProducts(loc.getLocationId(), productIds)
+                .stream().map(StockRow::of).collect(Collectors.toList());
     }
 
     // ===== API 1 (org catalog + current-location stock): every product in the

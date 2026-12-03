@@ -33,6 +33,19 @@ public interface WarehouseInventoryRepository extends JpaRepository<WarehouseInv
     // all stock rows for a warehouse (stock summary)
     List<WarehouseInventory> findByWarehouse_WarehouseId(String warehouseId);
 
+    // stock rows of a set of products in one warehouse, with their batch (the
+    // products of one stock-summary page)
+    @Query("""
+        SELECT wi
+        FROM WarehouseInventory wi
+        LEFT JOIN FETCH wi.batch
+        WHERE wi.warehouse.warehouseId = :warehouseId
+          AND wi.product.productId IN :productIds
+    """)
+    List<WarehouseInventory> findStockForProducts(
+            @Param("warehouseId") String warehouseId,
+            @Param("productIds") Collection<String> productIds);
+
     // warehouse stock rows for one product (per-batch stock in product details)
     List<WarehouseInventory> findByWarehouse_WarehouseIdAndProduct_ProductId(
             String warehouseId, String productId);

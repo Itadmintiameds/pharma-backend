@@ -10,8 +10,6 @@ import tiameds.pharmabackend.dto.billing.SalesReturnDto;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.billing.SalesReturnService;
 
-import java.util.List;
-
 @RestController
 @RequestMapping("/sales-return")
 @RequiredArgsConstructor
@@ -40,19 +38,23 @@ public class SalesReturnController {
     }
 
 
+    // One page of the pharmacy's sales returns, newest first. page is
+    // zero-based; size defaults to 20, max 100. search ignores case, spaces
+    // and punctuation.
     @PreAuthorize("@access.has('SALES_RETURN/SALES_RETURN/VIEW')")
     @GetMapping("/allSalesReturn")
     public ResponseEntity<?> getAllSalesReturns(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        List<SalesReturnDto> salesReturns =
-                salesReturnService.getAllSalesReturns(currentUser.getUser());
-
-        return ResponseEntity.ok(salesReturns);
+        return ResponseEntity.ok(
+                salesReturnService.getAllSalesReturns(currentUser.getUser(), page, size, search));
     }
 
 

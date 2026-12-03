@@ -1,10 +1,16 @@
 package tiameds.pharmabackend.service.impl.billing;
 
+import jakarta.persistence.criteria.Predicate;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import tiameds.pharmabackend.context.CurrentPharmacyContext;
 import tiameds.pharmabackend.dto.billing.DoctorDetailsDto;
+import tiameds.pharmabackend.dto.common.PageResponse;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.entity.UserDetails;
 import tiameds.pharmabackend.entity.billing.DoctorDetails;
 import tiameds.pharmabackend.mapper.billing.DoctorDetailsMapper;
@@ -14,8 +20,6 @@ import tiameds.pharmabackend.repository.billing.DoctorDetailsRepository;
 import tiameds.pharmabackend.service.billing.DoctorDetailsService;
 
 import java.time.LocalDateTime;
-import java.util.List;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -58,17 +62,30 @@ public class DoctorDetailsServiceImpl implements DoctorDetailsService {
 
 
     @Override
-    public List<DoctorDetailsDto> getAllDoctors(UserDetails user) {
+    public PageResponse<DoctorDetailsDto> getAllDoctors(UserDetails user, int page, int size, String search) {
 
         UserDetails persistentUser = userDetailsRepository.findById(user.getUserId())
                 .orElseThrow(() -> new RuntimeException("User not found"));
 
         String pharmacyId = requirePharmacy(persistentUser);
+        String term = FuzzySearch.normalize(search);
 
-        return doctorDetailsRepository.findByPharmacyId(pharmacyId)
-                .stream()
-                .map(doctorDetailsMapper::toDto)
-                .collect(Collectors.toList());
+        Specification<DoctorDetails> spec = (root, query, cb) -> {
+
+            Predicate inPharmacy = cb.equal(root.get("pharmacyId"), pharmacyId);
+
+            return term.isEmpty()
+                    ? inPharmacy
+                    : cb.and(inPharmacy, FuzzySearch.anyContains(cb, term, root.get("doctorName")));
+        };
+
+        Page<DoctorDetails> doctors = doctorDetailsRepository.findAll(
+                spec,
+                PageResponse.request(page, size, Sort.by("doctorName", "doctorId")));
+
+        return PageResponse.of(
+                doctors,
+                doctors.getContent().stream().map(doctorDetailsMapper::toDto).toList());
     }
 
 

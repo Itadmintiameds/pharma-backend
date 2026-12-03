@@ -39,6 +39,19 @@ public interface InventoryRepository extends JpaRepository <Inventory, Long> {
     // all stock rows for a pharmacy (used for the products stock summary)
     List<Inventory> findByPharmacy_PharmacyId(String pharmacyId);
 
+    // stock rows of a set of products in one pharmacy, with their batch (the
+    // products of one stock-summary page)
+    @Query("""
+        SELECT i
+        FROM Inventory i
+        LEFT JOIN FETCH i.batch
+        WHERE i.pharmacy.pharmacyId = :pharmacyId
+          AND i.product.productId IN :productIds
+    """)
+    List<Inventory> findStockForProducts(
+            @Param("pharmacyId") String pharmacyId,
+            @Param("productIds") Collection<String> productIds);
+
     // all stock rows for a single product (used for the product details view)
     List<Inventory> findByProduct_ProductId(String productId);
 

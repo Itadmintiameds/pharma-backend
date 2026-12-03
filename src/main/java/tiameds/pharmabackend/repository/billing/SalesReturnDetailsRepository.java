@@ -7,6 +7,7 @@ import org.springframework.stereotype.Repository;
 import tiameds.pharmabackend.entity.billing.SalesReturnDetails;
 import tiameds.pharmabackend.enums.SalesReturnStatus;
 
+import java.util.Collection;
 import java.util.List;
 
 @Repository
@@ -26,18 +27,18 @@ public interface SalesReturnDetailsRepository extends JpaRepository<SalesReturnD
             @Param("billingId") Long billingId,
             @Param("status") SalesReturnStatus status);
 
-    // Same totals for every bill of a pharmacy in one query, for the bill list.
+    // Same totals for several bills in one query (the bills of a list page).
     // Each row is [billingId (Long), productId (String), batchId (String),
     // returnedQuantity (Long)].
     @Query("""
         SELECT d.salesReturn.billing.billingId, d.product.productId, d.batch.batchId,
                SUM(d.salesReturnQuantity)
         FROM SalesReturnDetails d
-        WHERE d.salesReturn.pharmacyId = :pharmacyId
+        WHERE d.salesReturn.billing.billingId IN :billingIds
           AND d.salesReturn.salesReturnStatus = :status
         GROUP BY d.salesReturn.billing.billingId, d.product.productId, d.batch.batchId
     """)
-    List<Object[]> sumReturnedQuantityByPharmacy(
-            @Param("pharmacyId") String pharmacyId,
+    List<Object[]> sumReturnedQuantityByBillingIds(
+            @Param("billingIds") Collection<Long> billingIds,
             @Param("status") SalesReturnStatus status);
 }

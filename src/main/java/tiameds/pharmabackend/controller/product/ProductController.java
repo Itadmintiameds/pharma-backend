@@ -9,6 +9,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.product.*;
 import tiameds.pharmabackend.dto.product.bulk.BulkUploadResponse;
 import tiameds.pharmabackend.security.CustomUserDetails;
@@ -155,14 +156,24 @@ public class ProductController {
         return ResponseEntity.ok(response);
     }
 
-    // API 1: all products of the current pharmacy with stock + expiry status
+    // API 1: products of the current pharmacy with stock + expiry status, one page
+    // at a time by product name. page is zero-based; size defaults to 20, max 100.
+    // search matches product / brand name, ignoring case, spaces and punctuation.
+    // count is the total across all pages; data holds this page's rows.
     @GetMapping("/stock-summary")
-    public ResponseEntity<Map<String, Object>> getProductStockSummaries() {
-        List<ProductStockSummaryDto> summaries = pharmaProductService.getProductStockSummaries();
+    public ResponseEntity<Map<String, Object>> getProductStockSummaries(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search) {
+        PageResponse<ProductStockSummaryDto> summaries =
+                pharmaProductService.getProductStockSummaries(page, size, search);
         Map<String, Object> response = new HashMap<>();
         response.put("message", "Product stock summaries retrieved successfully");
-        response.put("count", summaries.size());
-        response.put("data", summaries);
+        response.put("count", summaries.getTotalElements());
+        response.put("data", summaries.getContent());
+        response.put("page", summaries.getPage());
+        response.put("size", summaries.getSize());
+        response.put("totalPages", summaries.getTotalPages());
         return ResponseEntity.ok(response);
     }
 

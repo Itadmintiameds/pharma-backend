@@ -6,14 +6,22 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import tiameds.pharmabackend.context.CurrentPharmacyContext;
+import tiameds.pharmabackend.dto.common.PageResponse;
+import tiameds.pharmabackend.entity.billing.CustomerManagement;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.dto.billing.SalesReturnDetailsDto;
 import tiameds.pharmabackend.dto.billing.SalesReturnDto;
 import tiameds.pharmabackend.dto.billing.SalesReturnKpiResponse;
@@ -181,14 +189,56 @@ public class SalesReturnServiceImpl implements SalesReturnService {
 
 
     @Override
-    public List<SalesReturnDto> getAllSalesReturns(UserDetails user) {
+    public PageResponse<SalesReturnDto> getAllSalesReturns(UserDetails user, int page, int size, String search) {
 
         String pharmacyId = requirePharmacy(requireUser(user));
 
-        return salesReturnRepository.findByPharmacyId(pharmacyId)
-                .stream()
-                .map(SalesReturnMapper::toDto)
-                .collect(Collectors.toList());
+        Page<SalesReturn> salesReturns = salesReturnRepository.findAll(
+                salesReturnListSpec(pharmacyId, FuzzySearch.normalize(search)),
+                PageResponse.request(page, size, Sort.by(Sort.Direction.DESC, "salesReturnId")));
+
+        return PageResponse.of(
+                salesReturns,
+                salesReturns.getContent().stream().map(SalesReturnMapper::toDto).toList());
+    }
+
+
+    // Returns of one pharmacy, optionally narrowed by the search term. The bill
+    // and its customer are shown on every row, so they are fetched with the
+    // return (plain joins in the count query).
+    @SuppressWarnings("unchecked")
+    private static Specification<SalesReturn> salesReturnListSpec(String pharmacyId, String term) {
+
+        return (root, query, cb) -> {
+
+            boolean countQuery = Long.class.equals(query.getResultType())
+                    || long.class.equals(query.getResultType());
+
+            Join<SalesReturn, Billing> billing;
+            Join<Billing, CustomerManagement> customer;
+
+            if (countQuery) {
+                billing = root.join("billing", JoinType.LEFT);
+                customer = billing.join("customer", JoinType.LEFT);
+            } else {
+                billing = (Join<SalesReturn, Billing>) root.<SalesReturn, Billing>fetch("billing", JoinType.LEFT);
+                customer = (Join<Billing, CustomerManagement>) billing.<Billing, CustomerManagement>fetch("customer", JoinType.LEFT);
+            }
+
+            Predicate inPharmacy = cb.equal(root.get("pharmacyId"), pharmacyId);
+
+            if (term.isEmpty()) {
+                return inPharmacy;
+            }
+
+            return cb.and(inPharmacy, FuzzySearch.anyContains(
+                    cb,
+                    term,
+                    root.get("salesReturnNo"),
+                    billing.get("billNo"),
+                    customer.get("customerName"),
+                    customer.get("customerPhoneNo")));
+        };
     }
 
 

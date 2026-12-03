@@ -9,8 +9,6 @@ import tiameds.pharmabackend.dto.billing.DoctorDetailsDto;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.billing.DoctorDetailsService;
 
-import java.util.List;
-
 @RestController
 @RequestMapping("/doctor")
 @RequiredArgsConstructor
@@ -35,18 +33,21 @@ public class DoctorDetailsController {
     }
 
 
+    // One page of the pharmacy's doctors by name. page is zero-based; size
+    // defaults to 20, max 100. search ignores case, spaces and punctuation.
     @GetMapping("/allDoctor")
     public ResponseEntity<?> getAllDoctors(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        List<DoctorDetailsDto> doctors =
-                doctorDetailsService.getAllDoctors(currentUser.getUser());
-
-        return ResponseEntity.ok(doctors);
+        return ResponseEntity.ok(
+                doctorDetailsService.getAllDoctors(currentUser.getUser(), page, size, search));
     }
 
 

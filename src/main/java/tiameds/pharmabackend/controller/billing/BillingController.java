@@ -63,19 +63,22 @@ public class BillingController {
     }
 
 
+    // One page of the pharmacy's bills, newest first. page is zero-based;
+    // size defaults to 20, max 100. search ignores case, spaces and punctuation.
     @PreAuthorize("@access.has('SALES/SALES/VIEW')")
     @GetMapping("/allBilling")
     public ResponseEntity<?> getAllBillings(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        List<BillingDto> billings =
-                billingService.getAllBillings(currentUser.getUser());
-
-        return ResponseEntity.ok(billings);
+        return ResponseEntity.ok(
+                billingService.getAllBillings(currentUser.getUser(), page, size, search));
     }
 
     // Bills of the selected pharmacy whose customer has this phone number,
