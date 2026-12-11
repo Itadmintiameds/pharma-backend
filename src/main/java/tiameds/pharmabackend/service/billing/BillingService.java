@@ -1,6 +1,7 @@
 package tiameds.pharmabackend.service.billing;
 
 import org.springframework.web.multipart.MultipartFile;
+import tiameds.pharmabackend.dto.billing.BillingDashboardSummaryDto;
 import tiameds.pharmabackend.dto.billing.BillingDto;
 import tiameds.pharmabackend.dto.billing.BillingPaymentDto;
 import tiameds.pharmabackend.dto.billing.PrescriptionUploadDto;
@@ -17,7 +18,13 @@ public interface BillingService {
     // number and doctor name, ignoring case, spaces and punctuation.
     PageResponse<BillingDto> getAllBillings(UserDetails user, int page, int size, String search);
 
+    // Pharmacy-scoped dashboard aggregates; does not load or paginate bill records.
+    BillingDashboardSummaryDto getDashboardSummary(UserDetails user);
+
     List<BillingDto> getAllBillingsByPhoneNumber(String phoneNo, UserDetails user);
+
+    // Exact bill-number lookup scoped to the user's selected pharmacy.
+    BillingDto getBillingByBillNo(String billNo, UserDetails user);
 
     BillingDto getBillingById(Long billingId, UserDetails user);
 

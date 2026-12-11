@@ -19,6 +19,14 @@ All five endpoints accept optional query parameters `page`, `size`, and `search`
 | `GET /sales-return/allSalesReturn` | Sales return number, bill number, customer name, phone | Sales return ID descending (newest first) |
 | `GET /product/stock-summary` | Product name, brand name | Product name, then product ID |
 
+### Exact bill lookup
+
+`GET /billing/byBillNo?billNo=BILL-2026-00581` returns the complete matching bill for the pharmacy selected by the request's `X-Pharmacy-Id` context. It requires the existing `SALES/SALES/VIEW` permission. Use this when a client has an exact bill number and needs that bill's full details; `/billing/allBilling` remains a paginated list, so its search result can be on a different page. The lookup returns a single `BillingDto` (including returned quantities and sales-return/payment summary); if the number is missing or not found in the selected pharmacy, the request returns an error.
+
+### Billing dashboard summary
+
+`GET /billing/dashboardSummary` returns pharmacy-scoped aggregates for the dashboard without loading a page of bill DTOs. `today.billCount` and `today.revenue` cover bills created today; revenue uses `totalNetAmountAfterRoundOff` when present and otherwise `totalNetAmount`. `today.pendingPayments` is a count of all bills in `PARTIAL` or `UNPAID` status, regardless of bill date. `salesOverview.salesByDay` contains every date in the rolling 30 calendar days through today, with payable sales and bill count (zero-filled days included). `paymentStatus` and `patientVisits` are grouped across all bills for the selected pharmacy, matching the current dashboard charts. The route has no method-level `@PreAuthorize` permission check; it still requires an authenticated user and the normal `X-Pharmacy-Id` context.
+
 The billing, customer, doctor, and sales-return routes retain their existing authentication/authorization checks. The product stock summary response retains `message` and `data`, changes `count` to the total matching records across all pages, and adds `page`, `size`, and `totalPages`. Its `data` contains only the requested page. The other four return `PageResponse<T>` with `content`, `page`, `size`, `totalElements`, and `totalPages`.
 
 Example: `GET /allCustomer?page=1&size=20&search=9845%2012` asks for the second page and searches normalized customer name, phone, and patient number fields.
@@ -50,6 +58,7 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 ### Controllers
 
 - `BillingController.getAllBillings`: accepts `page`, `size`, and `search` and forwards them to the service.
+- `BillingController.getDashboardSummary`: returns pharmacy-scoped dashboard aggregates without paginating or serializing bill DTOs.
 - `CustomerController.getAllCustomers`: accepts and forwards the same parameters.
 - `DoctorDetailsController.getAllDoctors`: accepts and forwards the same parameters.
 - `SalesReturnController.getAllSalesReturns`: accepts and forwards the same parameters.
@@ -58,6 +67,7 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 ### Service contracts and implementations
 
 - `BillingService.getAllBillings` / `BillingServiceImpl.getAllBillings`: now return `PageResponse<BillingDto>`; new private `billingListSpec` applies pharmacy scope, related-field search, and fetch behavior. `toDtosWithReturns` now takes only the current bill page and batches return-detail sums and return document lookups using those billing IDs.
+- `BillingService.getDashboardSummary` / `BillingServiceImpl.getDashboardSummary`: aggregate a 30-day daily sales series plus all-time payment status, patient type, and outstanding bill counts with pharmacy-scoped repository queries.
 - `CustomerService.getAllCustomers` / `CustomerServiceImpl.getAllCustomers`: now return `PageResponse<CustomerManagementDto>` with pharmacy-scoped search and sorting.
 - `DoctorDetailsService.getAllDoctors` / `DoctorDetailsServiceImpl.getAllDoctors`: now return `PageResponse<DoctorDetailsDto>` with pharmacy-scoped doctor-name search and sorting.
 - `SalesReturnService.getAllSalesReturns` / `SalesReturnServiceImpl.getAllSalesReturns`: now return `PageResponse<SalesReturnDto>`; new private `salesReturnListSpec` searches return, bill, and customer fields and handles joins for count versus result queries.
@@ -66,6 +76,7 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 ### Repositories and shared helpers
 
 - `BillingRepository`, `CustomerManagementRepository`, `DoctorDetailsRepository`, `SalesReturnRepository`, and `ProductDetailsRepository` now extend Spring Data JPA `JpaSpecificationExecutor` to support criteria-based paginated queries. The old unpaged finder methods used by these list routes were removed.
+- `BillingRepository` dashboard aggregate queries: return daily payable totals, payment-status counts, customer-type counts, and the count of `PARTIAL` / `UNPAID` bills without loading full bill entities.
 - `InventoryRepository.findStockForProducts` and `WarehouseInventoryRepository.findStockForProducts`: retrieve batch-bearing stock rows for selected product IDs at one pharmacy or warehouse.
 - `SalesReturnDetailsRepository.sumReturnedQuantityByBillingIds`: replaces the pharmacy-wide aggregate with an aggregate restricted to the current bill IDs.
 - `SalesReturnRepository.findAllByBilling_BillingIdInOrderBySalesReturnIdAsc`: supports the current bill page's return-document enrichment; the old pharmacy-wide list finder was removed.

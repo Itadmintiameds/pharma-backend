@@ -25,12 +25,12 @@ import jakarta.persistence.criteria.Predicate;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import tiameds.pharmabackend.context.CurrentPharmacyContext;
-import tiameds.pharmabackend.dto.common.PageResponse;
-import tiameds.pharmabackend.repository.support.FuzzySearch;
+import tiameds.pharmabackend.dto.billing.BillingDashboardSummaryDto;
 import tiameds.pharmabackend.dto.billing.BillingDetailsDto;
 import tiameds.pharmabackend.dto.billing.BillingDto;
 import tiameds.pharmabackend.dto.billing.BillingPaymentDto;
 import tiameds.pharmabackend.dto.billing.PrescriptionUploadDto;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.entity.PharmacyDetails;
 import tiameds.pharmabackend.entity.UserDetails;
 import tiameds.pharmabackend.entity.billing.Billing;
@@ -43,6 +43,7 @@ import tiameds.pharmabackend.entity.product.PackagingDetails;
 import tiameds.pharmabackend.entity.product.ProductDetails;
 import tiameds.pharmabackend.entity.purchase.Inventory;
 import tiameds.pharmabackend.entity.purchase.InventoryAudit;
+import tiameds.pharmabackend.enums.CustomerType;
 import tiameds.pharmabackend.enums.PaymentType;
 import tiameds.pharmabackend.enums.SalesReturnStatus;
 import tiameds.pharmabackend.enums.StockMovement;
@@ -52,6 +53,7 @@ import tiameds.pharmabackend.mapper.billing.BillingMapper;
 import tiameds.pharmabackend.mapper.billing.BillingPaymentMapper;
 import tiameds.pharmabackend.repository.PharmacyDetailsRepository;
 import tiameds.pharmabackend.repository.UserDetailsRepository;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.repository.billing.BillingRepository;
 import tiameds.pharmabackend.repository.billing.CustomerManagementRepository;
 import tiameds.pharmabackend.repository.billing.DoctorDetailsRepository;
@@ -139,6 +141,121 @@ public class BillingServiceImpl implements BillingService {
     }
 
 
+    /**
+     * Aggregates dashboard values in pharmacy-scoped database queries instead
+     * of loading bills into memory or relying on one page of the bill list.
+     */
+    @Override
+    public BillingDashboardSummaryDto getDashboardSummary(UserDetails user) {
+
+        BillingContext context = resolveContext(user);
+        LocalDate today = LocalDate.now();
+        LocalDate firstChartDay = today.minusDays(29);
+
+        BillingDashboardSummaryDto response = new BillingDashboardSummaryDto();
+        BillingDashboardSummaryDto.Today todaySummary = new BillingDashboardSummaryDto.Today();
+        todaySummary.setBillCount(0);
+        todaySummary.setRevenue(BigDecimal.ZERO);
+        todaySummary.setPendingPayments(billingRepository.countDashboardPendingBills(context.pharmacyId()));
+
+        BillingDashboardSummaryDto.SalesOverview overview = new BillingDashboardSummaryDto.SalesOverview();
+        Map<LocalDate, BillingDashboardSummaryDto.DailySales> dailyByDate = new LinkedHashMap<>();
+        for (int offset = 0; offset < 30; offset++) {
+            LocalDate date = firstChartDay.plusDays(offset);
+            BillingDashboardSummaryDto.DailySales point = new BillingDashboardSummaryDto.DailySales();
+            point.setDate(date);
+            point.setSales(BigDecimal.ZERO);
+            point.setBillCount(0);
+            dailyByDate.put(date, point);
+        }
+
+        for (Object[] row : billingRepository.getDashboardDailySales(
+                context.pharmacyId(), firstChartDay.atStartOfDay(), today.plusDays(1).atStartOfDay())) {
+            LocalDate date = toLocalDate(row[0]);
+            BillingDashboardSummaryDto.DailySales point = dailyByDate.get(date);
+            if (point == null) {
+                continue;
+            }
+            point.setBillCount(((Number) row[1]).longValue());
+            point.setSales(toBigDecimal(row[2]));
+        }
+
+        BillingDashboardSummaryDto.DailySales todayPoint = dailyByDate.get(today);
+        todaySummary.setBillCount(todayPoint.getBillCount());
+        todaySummary.setRevenue(todayPoint.getSales());
+        overview.setSalesByDay(new ArrayList<>(dailyByDate.values()));
+
+        for (Object[] row : billingRepository.countDashboardBillsByPaymentType(context.pharmacyId())) {
+            if (!(row[0] instanceof PaymentType status)) {
+                continue;
+            }
+            BillingDashboardSummaryDto.PaymentStatus item = new BillingDashboardSummaryDto.PaymentStatus();
+            item.setStatus(status);
+            item.setLabel(switch (status) {
+                case PAID -> "Paid";
+                case PARTIAL -> "Partial";
+                case UNPAID -> "Unpaid";
+            });
+            item.setCount(((Number) row[1]).longValue());
+            overview.getPaymentStatus().add(item);
+        }
+
+        Map<CustomerType, Long> customerCounts = new HashMap<>();
+        for (Object[] row : billingRepository.countDashboardBillsByCustomerType(context.pharmacyId())) {
+            customerCounts.put((CustomerType) row[0], ((Number) row[1]).longValue());
+        }
+        customerCounts.entrySet().stream()
+                .sorted(Map.Entry.<CustomerType, Long>comparingByValue().reversed())
+                .forEach(entry -> {
+                    BillingDashboardSummaryDto.PatientVisit item = new BillingDashboardSummaryDto.PatientVisit();
+                    item.setCustomerType(entry.getKey());
+                    item.setLabel(customerTypeLabel(entry.getKey()));
+                    item.setCount(entry.getValue());
+                    overview.getPatientVisits().add(item);
+                });
+
+        response.setToday(todaySummary);
+        response.setSalesOverview(overview);
+        return response;
+    }
+
+
+    private static LocalDate toLocalDate(Object value) {
+        if (value instanceof LocalDate date) {
+            return date;
+        }
+        if (value instanceof java.sql.Date date) {
+            return date.toLocalDate();
+        }
+        throw new IllegalStateException("Unexpected date value from dashboard query: " + value);
+    }
+
+
+    private static BigDecimal toBigDecimal(Object value) {
+        if (value instanceof BigDecimal amount) {
+            return amount;
+        }
+        if (value instanceof Number number) {
+            return BigDecimal.valueOf(number.doubleValue());
+        }
+        return BigDecimal.ZERO;
+    }
+
+
+    private static String customerTypeLabel(CustomerType type) {
+        return switch (type) {
+            case WALK_IN -> "Walk-in";
+            case REGISTERED -> "Registered";
+            case OP_PATIENT -> "OP";
+            case IP_PATIENT -> "IP";
+            case DAYCARE -> "Daycare";
+            case CORPORATE -> "Corporate";
+            case BUSINESS -> "Business";
+            case INSURANCE -> "Insurance";
+        };
+    }
+
+
     // Bills of one pharmacy, optionally narrowed by the search term. The
     // customer and doctor shown on each row are fetched with the bill, except
     // in the count query, where only the joins the search needs are made.
@@ -196,6 +313,24 @@ public class BillingServiceImpl implements BillingService {
                 billingRepository.findByPharmacy_PharmacyIdAndCustomer_CustomerPhoneNoOrderByBillingIdDesc(
                         context.pharmacyId(),
                         phoneNo.trim()));
+    }
+
+
+    @Override
+    public BillingDto getBillingByBillNo(String billNo, UserDetails user) {
+
+        BillingContext context = resolveContext(user);
+
+        if (billNo == null || billNo.isBlank()) {
+            throw new IllegalArgumentException("Bill number is required");
+        }
+
+        Billing billing = billingRepository
+                .findByBillNoAndPharmacy_PharmacyId(billNo.trim(), context.pharmacyId())
+                .orElseThrow(() -> new tiameds.pharmabackend.exception.ResourceNotFoundException(
+                        "Bill not found in this pharmacy with bill number: " + billNo.trim()));
+
+        return getBillingById(billing.getBillingId(), user);
     }
 
 

@@ -8,6 +8,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import tiameds.pharmabackend.dto.billing.BillingDashboardSummaryDto;
 import tiameds.pharmabackend.dto.billing.BillingDto;
 import tiameds.pharmabackend.dto.billing.BillingPaymentDto;
 import tiameds.pharmabackend.dto.billing.PrescriptionUploadDto;
@@ -81,6 +82,23 @@ public class BillingController {
                 billingService.getAllBillings(currentUser.getUser(), page, size, search));
     }
 
+    /**
+     * Returns compact pharmacy-scoped aggregates for dashboard cards and charts.
+     * The dashboard previously fetched the paginated bill list and calculated
+     * these values from it, which omitted records outside the current page.
+     */
+    @GetMapping("/dashboardSummary")
+    public ResponseEntity<?> getDashboardSummary(
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        BillingDashboardSummaryDto summary = billingService.getDashboardSummary(currentUser.getUser());
+        return ResponseEntity.ok(summary);
+    }
+
     // Bills of the selected pharmacy whose customer has this phone number,
     // newest first. Anonymous walk-in bills have no customer and never match.
     @PreAuthorize("@access.has('SALES/SALES/VIEW')")
@@ -98,6 +116,28 @@ public class BillingController {
                 currentUser.getUser());
 
         return ResponseEntity.ok(billings);
+    }
+
+    /**
+     * Fetches one complete bill by its bill number within the selected pharmacy.
+     * This avoids using the paginated bill list when a screen already has an
+     * exact bill number and needs that bill's full details.
+     */
+    @PreAuthorize("@access.has('SALES/SALES/VIEW')")
+    @GetMapping("/byBillNo")
+    public ResponseEntity<?> getBillingByBillNo(
+            @RequestParam String billNo,
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        BillingDto billing = billingService.getBillingByBillNo(
+                billNo,
+                currentUser.getUser());
+
+        return ResponseEntity.ok(billing);
     }
 
     @PreAuthorize("@access.has('SALES/SALES/VIEW')")

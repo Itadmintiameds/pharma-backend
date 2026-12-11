@@ -1,6 +1,6 @@
 # Postman request guide: search and paginated endpoints
 
-These examples cover the five endpoints changed in commit `a0b4ce8` (`search and paginated endpoints`). They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
+These examples cover the paginated list endpoints and pharmacy-scoped billing dashboard summary. They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
 
 ## Postman environment
 
@@ -75,7 +75,45 @@ No request body or `Content-Type` header is needed for these GET requests. The A
 }
 ```
 
-## 2. Customer list
+## 2. Exact bill lookup by bill number
+
+Use this endpoint when the client already has an exact bill number and needs that bill, without relying on which page of `/billing/allBilling` contains it.
+
+- Method: `GET`
+- URL: `{{baseUrl}}/billing/byBillNo`
+- Permission: authenticated user needs `SALES/SALES/VIEW`.
+- Query params:
+
+  | Key | Example | Meaning |
+  | --- | --- | --- |
+  | `billNo` | `BILL-2026-00581` | Exact bill number to look up |
+
+- Postman URL example: `{{baseUrl}}/billing/byBillNo?billNo=BILL-2026-00581`
+- Headers: common JWT and `X-Pharmacy-Id` headers above. The bill is only returned if it belongs to the selected pharmacy.
+- Example `200 OK` response (illustrative field values; records depend on database):
+
+```json
+{
+  "billingId": 581,
+  "billNo": "BILL-2026-00581",
+  "pharmacyId": "{{pharmacyId}}",
+  "customerName": "Sam Visitor",
+  "customerPhoneNo": "9845123456",
+  "patientNumber": "P-103",
+  "doctorName": "Dr. Rao",
+  "totalNetAmount": 125.50,
+  "billingDetails": [],
+  "billingPayments": [],
+  "salesReturns": [],
+  "receivedAmount": 125.50,
+  "returnedAmount": 0,
+  "outstandingAmount": 0
+}
+```
+
+An empty or missing `billNo` is invalid. If the bill number does not exist in the selected pharmacy, expect `404 Not Found`.
+
+## 3. Customer list
 
 - Method: `GET`
 - URL: `{{baseUrl}}/customer/allCustomer`
@@ -103,7 +141,7 @@ No request body or `Content-Type` header is needed for these GET requests. The A
 }
 ```
 
-## 3. Doctor list
+## 4. Doctor list
 
 - Method: `GET`
 - URL: `{{baseUrl}}/doctor/allDoctor`
@@ -128,7 +166,7 @@ No request body or `Content-Type` header is needed for these GET requests. The A
 }
 ```
 
-## 4. Sales return list
+## 5. Sales return list
 
 - Method: `GET`
 - URL: `{{baseUrl}}/sales-return/allSalesReturn`
@@ -161,7 +199,7 @@ No request body or `Content-Type` header is needed for these GET requests. The A
 }
 ```
 
-## 5. Product stock summary
+## 6. Product stock summary
 
 - Method: `GET`
 - URL: `{{baseUrl}}/product/stock-summary`
@@ -198,6 +236,47 @@ No request body or `Content-Type` header is needed for these GET requests. The A
 
 For this route, `count` is the total matching record count across all pages; `data` contains only the current page. The JSON property order is not guaranteed. Response values above are examples, not seeded database data.
 
+## 7. Billing dashboard summary
+
+This endpoint returns server-side aggregates for the dashboard cards and charts, so dashboard calculations do not depend on the current page of `/billing/allBilling`.
+
+- Method: `GET`
+- URL: `{{baseUrl}}/billing/dashboardSummary`
+- Authentication: a valid JWT/session is still required. This endpoint has no method-level `@PreAuthorize` permission check.
+- Query params: none. `salesByDay` always covers the rolling 30 calendar days ending today.
+- Headers: common JWT and `X-Pharmacy-Id` headers above.
+- Example `200 OK` response (illustrative excerpt; the actual `salesByDay` array contains 30 entries, including zero-sales dates):
+
+```json
+{
+  "today": {
+    "billCount": 12,
+    "revenue": 18450.50,
+    "pendingPayments": 8
+  },
+  "salesOverview": {
+    "salesByDay": [
+      {
+        "date": "2026-12-10",
+        "sales": 18450.50,
+        "billCount": 12
+      }
+    ],
+    "paymentStatus": [
+      { "status": "PAID", "label": "Paid", "count": 70 },
+      { "status": "PARTIAL", "label": "Partial", "count": 7 },
+      { "status": "UNPAID", "label": "Unpaid", "count": 5 }
+    ],
+    "patientVisits": [
+      { "customerType": "WALK_IN", "label": "Walk-in", "count": 42 },
+      { "customerType": "REGISTERED", "label": "Registered", "count": 40 }
+    ]
+  }
+}
+```
+
+`today.billCount` and `today.revenue` include bills created today. `today.pendingPayments` is a count of all bills still marked `PARTIAL` or `UNPAID`, regardless of age. Revenue uses `totalNetAmountAfterRoundOff` when present, otherwise `totalNetAmount`. `paymentStatus` and `patientVisits` cover all bills for the selected pharmacy; bills without a customer type are omitted from `patientVisits`.
+
 ## Suggested manual checks
 
-For each URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. Also check `size=500` to confirm the effective response size is capped at 100. For billing and sales returns, verify that the user has the required permission; without a valid JWT expect an authentication error, and a user lacking the endpoint permission should be denied.
+For each list URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. For the exact bill lookup, try an existing bill number in the selected pharmacy, an unknown number, and a number belonging to another pharmacy; only the first should return a bill. For the dashboard summary, compare today's totals and the payment/customer-type breakdowns with the selected pharmacy's bills, confirm exactly 30 date points are returned, and verify dates with no bills have zero values. Also check `size=500` on a list endpoint to confirm the effective response size is capped at 100. For billing list and sales-return routes, verify that the user has the required permission; the dashboard summary has no method-level permission check. Without a valid JWT expect an authentication error.
