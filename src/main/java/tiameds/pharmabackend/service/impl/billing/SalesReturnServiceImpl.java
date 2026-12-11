@@ -2,6 +2,7 @@ package tiameds.pharmabackend.service.impl.billing;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,6 +37,7 @@ import tiameds.pharmabackend.entity.product.ProductDetails;
 import tiameds.pharmabackend.entity.purchase.Inventory;
 import tiameds.pharmabackend.entity.purchase.InventoryAudit;
 import tiameds.pharmabackend.enums.BillReturnStatus;
+import tiameds.pharmabackend.enums.CustomerType;
 import tiameds.pharmabackend.enums.SalesReturnStatus;
 import tiameds.pharmabackend.enums.StockMovement;
 import tiameds.pharmabackend.enums.TransactionType;
@@ -189,12 +191,14 @@ public class SalesReturnServiceImpl implements SalesReturnService {
 
 
     @Override
-    public PageResponse<SalesReturnDto> getAllSalesReturns(UserDetails user, int page, int size, String search) {
+    public PageResponse<SalesReturnDto> getAllSalesReturns(
+            UserDetails user, int page, int size, String search,
+            LocalDate fromDate, LocalDate toDate, CustomerType customerType) {
 
         String pharmacyId = requirePharmacy(requireUser(user));
 
         Page<SalesReturn> salesReturns = salesReturnRepository.findAll(
-                salesReturnListSpec(pharmacyId, FuzzySearch.normalize(search)),
+                salesReturnListSpec(pharmacyId, FuzzySearch.normalize(search), fromDate, toDate, customerType),
                 PageResponse.request(page, size, Sort.by(Sort.Direction.DESC, "salesReturnId")));
 
         return PageResponse.of(
@@ -203,11 +207,14 @@ public class SalesReturnServiceImpl implements SalesReturnService {
     }
 
 
-    // Returns of one pharmacy, optionally narrowed by the search term. The bill
-    // and its customer are shown on every row, so they are fetched with the
-    // return (plain joins in the count query).
+    // Returns of one pharmacy, optionally narrowed by the search term, the
+    // return date range and the bill's customer type. The bill and its
+    // customer are shown on every row, so they are fetched with the return
+    // (plain joins in the count query).
     @SuppressWarnings("unchecked")
-    private static Specification<SalesReturn> salesReturnListSpec(String pharmacyId, String term) {
+    private static Specification<SalesReturn> salesReturnListSpec(
+            String pharmacyId, String term,
+            LocalDate fromDate, LocalDate toDate, CustomerType customerType) {
 
         return (root, query, cb) -> {
 
@@ -225,19 +232,34 @@ public class SalesReturnServiceImpl implements SalesReturnService {
                 customer = (Join<Billing, CustomerManagement>) billing.<Billing, CustomerManagement>fetch("customer", JoinType.LEFT);
             }
 
-            Predicate inPharmacy = cb.equal(root.get("pharmacyId"), pharmacyId);
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("pharmacyId"), pharmacyId));
 
-            if (term.isEmpty()) {
-                return inPharmacy;
+            if (!term.isEmpty()) {
+                predicates.add(FuzzySearch.anyContains(
+                        cb,
+                        term,
+                        root.get("salesReturnNo"),
+                        billing.get("billNo"),
+                        customer.get("customerName"),
+                        customer.get("customerPhoneNo")));
             }
 
-            return cb.and(inPharmacy, FuzzySearch.anyContains(
-                    cb,
-                    term,
-                    root.get("salesReturnNo"),
-                    billing.get("billNo"),
-                    customer.get("customerName"),
-                    customer.get("customerPhoneNo")));
+            // salesReturnDate is a date-time, so the range is [from 00:00, to+1 00:00).
+            if (fromDate != null) {
+                predicates.add(cb.greaterThanOrEqualTo(
+                        root.<LocalDateTime>get("salesReturnDate"), fromDate.atStartOfDay()));
+            }
+            if (toDate != null) {
+                predicates.add(cb.lessThan(
+                        root.<LocalDateTime>get("salesReturnDate"), toDate.plusDays(1).atStartOfDay()));
+            }
+
+            if (customerType != null) {
+                predicates.add(cb.equal(billing.get("customerType"), customerType));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
         };
     }
 

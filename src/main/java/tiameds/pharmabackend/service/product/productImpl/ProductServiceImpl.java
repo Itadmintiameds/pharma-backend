@@ -4,6 +4,8 @@ import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.core.Authentication;
@@ -13,6 +15,9 @@ import org.springframework.transaction.annotation.Transactional;
 import tiameds.pharmabackend.context.CurrentPharmacyContext;
 import tiameds.pharmabackend.context.LocationContext;
 import tiameds.pharmabackend.context.LocationContextResolver;
+import tiameds.pharmabackend.dto.auditReports.InventorySalesReportFilter;
+import tiameds.pharmabackend.dto.auditReports.InventorySalesReportPageDto;
+import tiameds.pharmabackend.dto.auditReports.InventorySalesReportRowDto;
 import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.product.*;
 import tiameds.pharmabackend.repository.support.FuzzySearch;
@@ -39,14 +44,17 @@ import tiameds.pharmabackend.repository.warehouse.WarehouseInventoryRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseRepository;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.PharmacyOrganizationService;
+import tiameds.pharmabackend.service.auditReports.AuditReportsService;
 import tiameds.pharmabackend.service.product.ProductService;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 @Service
@@ -91,8 +99,22 @@ public class ProductServiceImpl implements ProductService {
     @Autowired
     private PharmacyOrganizationService organizationService;
 
+    @Autowired
+    private AuditReportsService auditReportsService;
+
     // A batch is "near expiry" when it expires within this many days from today.
     private static final long NEAR_EXPIRY_DAYS = 30;
+
+    // Stock-summary filters. Low Stock: 1..LOW_STOCK_MAX units in stock.
+    // Slow Moving: in stock, and at most SLOW_MOVING_MAX_UNITS net units sold in
+    // the last SLOW_MOVING_DAYS days (no sales at all counts too).
+    private static final String LOW_STOCK = "LOW_STOCK";
+    private static final String SLOW_MOVING = "SLOW_MOVING";
+    private static final long LOW_STOCK_MAX = 10;
+    private static final int SLOW_MOVING_DAYS = 30;
+    private static final long SLOW_MOVING_MAX_UNITS = 5;
+    // Largest page the inventory sales report serves.
+    private static final int REPORT_PAGE_SIZE = 100;
 
     @Override
     @Transactional
@@ -576,13 +598,26 @@ public class ProductServiceImpl implements ProductService {
     // ===== API 1: products of the current pharmacy with stock + expiry status =====
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<ProductStockSummaryDto> getProductStockSummaries(int page, int size, String search) {
+    public PageResponse<ProductStockSummaryDto> getProductStockSummaries(
+            int page, int size, ProductStockSummaryFilter filter) {
 
         LocationContext loc = currentLocation();
 
+        Specification<ProductDetails> spec =
+                stockSummarySpec(loc, FuzzySearch.normalize(filter.getSearch()), filter.getCategoryId());
+        Sort byName = Sort.by("productName", "productId");
+
+        // Status, stock level, expiry and manufacturer are computed from the
+        // location's stock rows and attribute tables, not stored columns, so
+        // with any of them set every candidate is summarised, filtered here,
+        // and the page is cut from the result.
+        if (filter.needsComputedFilter()) {
+            return filteredStockSummaryPage(loc, spec, byName, filter, page, size);
+        }
+
         Page<ProductDetails> products = productRepo.findAll(
-                stockSummarySpec(loc, FuzzySearch.normalize(search)),
-                PageResponse.request(page, size, Sort.by("productName", "productId")));
+                spec,
+                PageResponse.request(page, size, byName));
 
         // Stock lives in inventory rows (pharma_inventory or pharma_warehouse_inventory),
         // not on the batch -> load the stock rows of this page's products once and
@@ -603,10 +638,174 @@ public class ProductServiceImpl implements ProductService {
                         .toList());
     }
 
+    // The computed-filter path of getProductStockSummaries: summarise every
+    // product the spec matches, keep the ones the filter accepts, then page.
+    private PageResponse<ProductStockSummaryDto> filteredStockSummaryPage(
+            LocationContext loc,
+            Specification<ProductDetails> spec,
+            Sort sort,
+            ProductStockSummaryFilter filter,
+            int page,
+            int size) {
+
+        List<ProductDetails> products = productRepo.findAll(spec, sort);
+
+        Map<String, List<StockRow>> stockByProduct =
+                stockRowsForLocation(loc)
+                        .stream()
+                        .filter(row -> row.product() != null)
+                        .collect(Collectors.groupingBy(row -> row.product().getProductId()));
+
+        // Only the Slow Moving status needs sales, and they cost a report query.
+        Map<String, Long> unitsSold = SLOW_MOVING.equalsIgnoreCase(filter.getStatus())
+                ? netUnitsSoldByProductName(loc, SLOW_MOVING_DAYS)
+                : Map.of();
+
+        LocalDate today = LocalDate.now();
+
+        List<ProductStockSummaryDto> matching = products.stream()
+                .map(product -> toStockSummary(
+                        product,
+                        stockByProduct.getOrDefault(product.getProductId(), List.of())))
+                .filter(summary -> matchesStockFilter(summary, filter, unitsSold, today))
+                .toList();
+
+        Pageable pageable = PageResponse.request(page, size, sort);
+        int from = (int) Math.min(pageable.getOffset(), matching.size());
+        int to = Math.min(from + pageable.getPageSize(), matching.size());
+
+        return PageResponse.of(
+                new PageImpl<>(matching.subList(from, to), pageable, matching.size()),
+                matching.subList(from, to));
+    }
+
+    // The computed half of ProductStockSummaryFilter, mirroring what the
+    // inventory screen used to apply in the browser.
+    private static boolean matchesStockFilter(
+            ProductStockSummaryDto p,
+            ProductStockSummaryFilter filter,
+            Map<String, Long> unitsSold,
+            LocalDate today) {
+
+        long stock = p.getTotalStock() == null ? 0L : p.getTotalStock();
+        boolean lowStock = stock > 0 && stock <= LOW_STOCK_MAX;
+
+        String status = filter.getStatus();
+        if (status != null && !status.isBlank()) {
+            if (LOW_STOCK.equalsIgnoreCase(status)) {
+                if (!lowStock) return false;
+            } else if (SLOW_MOVING.equalsIgnoreCase(status)) {
+                if (stock <= 0) return false;
+                if (unitsSold.getOrDefault(productNameKey(p.getProductName()), 0L) > SLOW_MOVING_MAX_UNITS) {
+                    return false;
+                }
+            } else if (!status.equalsIgnoreCase(p.getOverallStatus())) {
+                return false;
+            }
+        }
+
+        String manufacturer = filter.getManufacturer();
+        if (manufacturer != null && !manufacturer.isBlank()
+                && !manufacturer.equals(p.getManufacturerName())) {
+            return false;
+        }
+
+        String stockLevel = filter.getStockLevel();
+        if ("out".equalsIgnoreCase(stockLevel) && stock > 0) return false;
+        if ("low".equalsIgnoreCase(stockLevel) && !lowStock) return false;
+
+        if (filter.getExpiryWithinDays() != null) {
+            LocalDate nearest = p.getNearestExpiryDate();
+            if (nearest == null || nearest.isAfter(today.plusDays(filter.getExpiryWithinDays()))) {
+                return false;
+            }
+        }
+
+        if (Boolean.TRUE.equals(filter.getHasExpired()) && p.getExpiredBatches() <= 0) return false;
+        if (Boolean.TRUE.equals(filter.getHasNearExpiry()) && p.getNearExpiryBatches() <= 0) return false;
+
+        return true;
+    }
+
+    // Net units sold per product over the last `days` days (today included),
+    // keyed by lower-cased product name: the sales report only carries names.
+    // A pharmacy reads its own sales; a warehouse has none of its own, so it
+    // reads every pharmacy the user can access.
+    private Map<String, Long> netUnitsSoldByProductName(LocationContext loc, int days) {
+
+        InventorySalesReportFilter reportFilter = new InventorySalesReportFilter();
+        LocalDate today = LocalDate.now();
+        reportFilter.setFromDate(today.minusDays(days - 1L));
+        reportFilter.setToDate(today);
+        reportFilter.setPharmacyIds(loc.isWarehouse() ? null : List.of(loc.getLocationId()));
+        reportFilter.setSize(REPORT_PAGE_SIZE);
+
+        UserDetails user = currentUserOrThrow();
+        Map<String, Long> sold = new HashMap<>();
+
+        // Read page by page: the report's unpaged mode refuses large result sets.
+        int page = 0;
+        int totalPages;
+        do {
+            reportFilter.setPage(page);
+            InventorySalesReportPageDto details = auditReportsService
+                    .getInventorySalesReport(reportFilter, user)
+                    .getProductSalesDetails();
+
+            for (InventorySalesReportRowDto row : details.getData()) {
+                long net = row.getNetSaleQuantity() == null ? 0L : row.getNetSaleQuantity();
+                sold.merge(productNameKey(row.getProductName()), net, Long::sum);
+            }
+            totalPages = details.getTotalPages();
+            page++;
+        } while (page < totalPages);
+
+        return sold;
+    }
+
+    private static String productNameKey(String name) {
+        return name == null ? "" : name.trim().toLowerCase();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ProductStockFilterOptionsDto getProductStockFilterOptions() {
+
+        List<ProductDetails> products = productsForLocation(currentLocation());
+
+        Map<Long, String> categories = new HashMap<>();
+        TreeSet<String> manufacturers = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+
+        for (ProductDetails product : products) {
+            if (product.getProductCategory() != null
+                    && product.getProductCategory().getProductCategoryId() != null) {
+                categories.putIfAbsent(
+                        product.getProductCategory().getProductCategoryId(),
+                        product.getProductCategory().getProductCategoryName());
+            }
+            String manufacturer = resolveManufacturerName(product);
+            if (manufacturer != null && !manufacturer.isBlank()) {
+                manufacturers.add(manufacturer);
+            }
+        }
+
+        List<ProductStockFilterOptionsDto.CategoryOption> categoryOptions = categories.entrySet()
+                .stream()
+                .map(e -> new ProductStockFilterOptionsDto.CategoryOption(e.getKey(), e.getValue()))
+                .sorted(Comparator.comparing(
+                        ProductStockFilterOptionsDto.CategoryOption::productCategoryName,
+                        Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
+                .toList();
+
+        return new ProductStockFilterOptionsDto(categoryOptions, new ArrayList<>(manufacturers));
+    }
+
     // Products assorted to the location (pharmacy or warehouse), optionally
-    // narrowed by the search term on product and brand name. The category shown
-    // on each row is fetched with the product, except in the count query.
-    private static Specification<ProductDetails> stockSummarySpec(LocationContext loc, String term) {
+    // narrowed by the search term on product and brand name and by category.
+    // The category shown on each row is fetched with the product, except in
+    // the count query.
+    private static Specification<ProductDetails> stockSummarySpec(
+            LocationContext loc, String term, Long categoryId) {
 
         return (root, query, cb) -> {
 
@@ -621,15 +820,23 @@ public class ProductServiceImpl implements ProductService {
                     ? cb.equal(root.join("warehouses").get("warehouseId"), loc.getLocationId())
                     : cb.equal(root.join("pharmacies").get("pharmacyId"), loc.getLocationId());
 
-            if (term.isEmpty()) {
-                return atLocation;
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(atLocation);
+
+            if (!term.isEmpty()) {
+                predicates.add(FuzzySearch.anyContains(
+                        cb,
+                        term,
+                        root.get("productName"),
+                        root.get("brandName")));
             }
 
-            return cb.and(atLocation, FuzzySearch.anyContains(
-                    cb,
-                    term,
-                    root.get("productName"),
-                    root.get("brandName")));
+            if (categoryId != null) {
+                predicates.add(cb.equal(
+                        root.get("productCategory").get("productCategoryId"), categoryId));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
         };
     }
 

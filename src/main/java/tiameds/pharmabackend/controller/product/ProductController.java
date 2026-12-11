@@ -158,15 +158,17 @@ public class ProductController {
 
     // API 1: products of the current pharmacy with stock + expiry status, one page
     // at a time by product name. page is zero-based; size defaults to 20, max 100.
-    // search matches product / brand name, ignoring case, spaces and punctuation.
+    // Filters (all optional): search (product / brand name, ignoring case, spaces
+    // and punctuation), categoryId, status, manufacturer, stockLevel,
+    // expiryWithinDays, hasExpired, hasNearExpiry; see ProductStockSummaryFilter.
     // count is the total across all pages; data holds this page's rows.
     @GetMapping("/stock-summary")
     public ResponseEntity<Map<String, Object>> getProductStockSummaries(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
-            @RequestParam(required = false) String search) {
+            @ModelAttribute ProductStockSummaryFilter filter) {
         PageResponse<ProductStockSummaryDto> summaries =
-                pharmaProductService.getProductStockSummaries(page, size, search);
+                pharmaProductService.getProductStockSummaries(page, size, filter);
         Map<String, Object> response = new HashMap<>();
         response.put("message", "Product stock summaries retrieved successfully");
         response.put("count", summaries.getTotalElements());
@@ -174,6 +176,16 @@ public class ProductController {
         response.put("page", summaries.getPage());
         response.put("size", summaries.getSize());
         response.put("totalPages", summaries.getTotalPages());
+        return ResponseEntity.ok(response);
+    }
+
+    // Category and manufacturer choices for the stock-summary filters, from the
+    // products at the current location.
+    @GetMapping("/stock-summary/filter-options")
+    public ResponseEntity<Map<String, Object>> getProductStockFilterOptions() {
+        Map<String, Object> response = new HashMap<>();
+        response.put("message", "Stock summary filter options retrieved successfully");
+        response.put("data", pharmaProductService.getProductStockFilterOptions());
         return ResponseEntity.ok(response);
     }
 

@@ -8,7 +8,9 @@ import tiameds.pharmabackend.dto.product.ProductDetailResponseDto;
 import tiameds.pharmabackend.dto.product.ProductDetailsDto;
 import tiameds.pharmabackend.dto.product.ProductExpiryKpiDto;
 import tiameds.pharmabackend.dto.product.BatchExpiryKpiDto;
+import tiameds.pharmabackend.dto.product.ProductStockFilterOptionsDto;
 import tiameds.pharmabackend.dto.product.ProductStockSummaryDto;
+import tiameds.pharmabackend.dto.product.ProductStockSummaryFilter;
 import tiameds.pharmabackend.entity.UserDetails;
 
 import java.util.List;
@@ -24,9 +26,12 @@ public interface ProductService {
     void deleteProduct(String productId);
 
     // API 1: products of the current pharmacy with stock + expiry status, one page
-    // at a time by product name. search matches product and brand name, ignoring
-    // case, spaces and punctuation.
-    PageResponse<ProductStockSummaryDto> getProductStockSummaries(int page, int size, String search);
+    // at a time by product name, narrowed by the filter (see ProductStockSummaryFilter).
+    PageResponse<ProductStockSummaryDto> getProductStockSummaries(
+            int page, int size, ProductStockSummaryFilter filter);
+
+    // Category and manufacturer choices for the stock-summary filters.
+    ProductStockFilterOptionsDto getProductStockFilterOptions();
 
     // API 1 (org catalog): all products of the caller's organization, each with the
     // stock held at the caller's current location, ordered by stock descending

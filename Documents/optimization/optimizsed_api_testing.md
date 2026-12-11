@@ -1,6 +1,6 @@
 # Postman request guide: search and paginated endpoints
 
-These examples cover the paginated list endpoints and pharmacy-scoped billing dashboard summary. They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
+These examples cover the paginated list endpoints (including the sales-return and product stock-summary filters), the stock-summary filter options, and the pharmacy-scoped billing dashboard summary. They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
 
 ## Postman environment
 
@@ -171,8 +171,20 @@ An empty or missing `billNo` is invalid. If the bill number does not exist in th
 - Method: `GET`
 - URL: `{{baseUrl}}/sales-return/allSalesReturn`
 - Permission: authenticated user needs `SALES_RETURN/SALES_RETURN/VIEW`.
-- Query params: `page=0`, `size=20`, optional `search` across return number, bill number, customer name, and customer phone.
-- Postman URL example: `{{baseUrl}}/sales-return/allSalesReturn?page=0&size=20&search=bill-00581`
+- Query params:
+
+  | Key | Example | Meaning |
+  | --- | --- | --- |
+  | `page` | `0` | First page |
+  | `size` | `20` | Page size (maximum 100) |
+  | `search` | `bill-00581` | Optional search across return number, bill number, customer name, and customer phone |
+  | `fromDate` | `2026-12-01` | Optional, `yyyy-MM-dd`; returns dated on or after this day |
+  | `toDate` | `2026-12-11` | Optional, `yyyy-MM-dd`; returns dated on or before this day (whole day included) |
+  | `customerType` | `WALK_IN` | Optional; the bill's customer type: `WALK_IN`, `REGISTERED`, `OP_PATIENT`, `IP_PATIENT`, `DAYCARE`, `CORPORATE`, `BUSINESS`, `INSURANCE` |
+
+- Postman URL examples:
+  - `{{baseUrl}}/sales-return/allSalesReturn?page=0&size=20&search=bill-00581`
+  - `{{baseUrl}}/sales-return/allSalesReturn?page=0&size=20&fromDate=2026-12-01&toDate=2026-12-11&customerType=WALK_IN`
 - Headers: common JWT and `X-Pharmacy-Id` headers above.
 - Example `200 OK` response:
 
@@ -199,12 +211,32 @@ An empty or missing `billNo` is invalid. If the bill number does not exist in th
 }
 ```
 
+All filters combine with AND. A malformed date or unknown `customerType` should return `400 Bad Request`; `fromDate` later than `toDate` returns an empty page.
+
 ## 6. Product stock summary
 
 - Method: `GET`
 - URL: `{{baseUrl}}/product/stock-summary`
-- Query params: `page=0`, `size=20`, optional `search` across product name and brand name.
-- Postman URL example: `{{baseUrl}}/product/stock-summary?page=0&size=20&search=para`
+- Query params (all optional except paging defaults):
+
+  | Key | Example | Meaning |
+  | --- | --- | --- |
+  | `page` | `0` | First page |
+  | `size` | `20` | Page size (maximum 100) |
+  | `search` | `para` | Product name or brand name |
+  | `categoryId` | `3` | Category master ID (IDs from the filter-options request below) |
+  | `status` | `NEAR_EXPIRY` | `ACTIVE`, `NEAR_EXPIRY`, `EXPIRED`, `OUT_OF_STOCK` (matches `overallStatus`), `LOW_STOCK` (1–10 units), or `SLOW_MOVING` (in stock, at most 5 net units sold in the last 30 days) |
+  | `manufacturer` | `Example Pharma` | Exact manufacturer name from the filter-options request |
+  | `stockLevel` | `low` | `low` (1–10 units) or `out` (no stock) |
+  | `expiryWithinDays` | `60` | Nearest in-stock expiry within N days from today (already expired included) |
+  | `hasExpired` | `true` | Only products with at least one in-stock expired batch |
+  | `hasNearExpiry` | `true` | Only products with at least one in-stock near-expiry batch |
+
+- Postman URL examples:
+  - `{{baseUrl}}/product/stock-summary?page=0&size=20&search=para`
+  - `{{baseUrl}}/product/stock-summary?page=0&size=20&categoryId=3&status=LOW_STOCK`
+  - `{{baseUrl}}/product/stock-summary?page=0&size=20&manufacturer=Example%20Pharma&expiryWithinDays=60`
+  - `{{baseUrl}}/product/stock-summary?page=0&size=20&status=SLOW_MOVING`
 - Headers: common JWT plus `X-Pharmacy-Id` for a pharmacy, or `X-Warehouse-Id` instead for a warehouse. The authenticated user must be permitted to use that location.
 - Example `200 OK` response:
 
@@ -234,7 +266,34 @@ An empty or missing `billNo` is invalid. If the bill number does not exist in th
 }
 ```
 
-For this route, `count` is the total matching record count across all pages; `data` contains only the current page. The JSON property order is not guaranteed. Response values above are examples, not seeded database data.
+For this route, `count` is the total matching record count across all pages, after every filter; `data` contains only the current page. The JSON property order is not guaranteed. Response values above are examples, not seeded database data.
+
+`search` and `categoryId` are applied in the database. Any of `status`, `manufacturer`, `stockLevel`, `expiryWithinDays`, `hasExpired=true`, or `hasNearExpiry=true` switches to in-memory filtering over all of the location's products, so expect these requests to be slower on large catalogues. `SLOW_MOVING` additionally reads the inventory sales report and is the slowest option.
+
+## 6a. Product stock summary filter options
+
+Returns the values to populate the category and manufacturer dropdowns for request 6.
+
+- Method: `GET`
+- URL: `{{baseUrl}}/product/stock-summary/filter-options`
+- Query params: none.
+- Headers: same as request 6 (`X-Pharmacy-Id`, or `X-Warehouse-Id` for a warehouse). No method-level `@PreAuthorize`.
+- Example `200 OK` response:
+
+```json
+{
+  "message": "Stock summary filter options retrieved successfully",
+  "data": {
+    "categories": [
+      { "productCategoryId": 3, "productCategoryName": "Tablet" },
+      { "productCategoryId": 5, "productCategoryName": "Syrup" }
+    ],
+    "manufacturers": [ "Example Pharma", "Sample Labs" ]
+  }
+}
+```
+
+Only categories and manufacturers of products assorted to the selected location are listed, each once, sorted by name.
 
 ## 7. Billing dashboard summary
 
@@ -279,4 +338,4 @@ This endpoint returns server-side aggregates for the dashboard cards and charts,
 
 ## Suggested manual checks
 
-For each list URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. For the exact bill lookup, try an existing bill number in the selected pharmacy, an unknown number, and a number belonging to another pharmacy; only the first should return a bill. For the dashboard summary, compare today's totals and the payment/customer-type breakdowns with the selected pharmacy's bills, confirm exactly 30 date points are returned, and verify dates with no bills have zero values. Also check `size=500` on a list endpoint to confirm the effective response size is capped at 100. For billing list and sales-return routes, verify that the user has the required permission; the dashboard summary has no method-level permission check. Without a valid JWT expect an authentication error.
+For each list URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. For the exact bill lookup, try an existing bill number in the selected pharmacy, an unknown number, and a number belonging to another pharmacy; only the first should return a bill. For the dashboard summary, compare today's totals and the payment/customer-type breakdowns with the selected pharmacy's bills, confirm exactly 30 date points are returned, and verify dates with no bills have zero values. For the sales return list, check a date range that includes a return made late on `toDate` (it should be included), each `customerType` against the bill's type, and an invalid value such as `customerType=FOO` or `fromDate=11-12-2026` (expect `400`). For the product stock summary, check each `status` value against the rows' `overallStatus` and stock, confirm `count`/`totalPages` shrink with filters and that a later page of a filtered result has no repeats, confirm `categoryId` and `manufacturer` values from `/stock-summary/filter-options` return only matching products, and repeat one filtered request with `X-Warehouse-Id`. Also check `size=500` on a list endpoint to confirm the effective response size is capped at 100. For billing list and sales-return routes, verify that the user has the required permission; the dashboard summary has no method-level permission check. Without a valid JWT expect an authentication error.
