@@ -1,6 +1,6 @@
 # Postman request guide: search and paginated endpoints
 
-These examples cover the paginated list endpoints (including the sales-return and product stock-summary filters), the stock-summary filter options, and the pharmacy-scoped billing dashboard summary. They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
+These examples cover the paginated list endpoints (including the sales-return and product stock-summary filters), the stock-summary filter options, the pharmacy-scoped billing dashboard summary, the paged stock adjustment list, and the paged user list with its filter options. They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
 
 ## Postman environment
 
@@ -23,7 +23,7 @@ There is no deploy-independent base URL or usable credential in the source. Use 
 
   | Key | Value | When |
   | --- | --- | --- |
-  | `Accept` | `application/json` | All five requests |
+  | `Accept` | `application/json` | All requests |
   | `X-Pharmacy-Id` | `{{pharmacyId}}` | Pharmacy context for these endpoints; needed for normal pharmacy requests |
   | `X-Warehouse-Id` | `{{warehouseId}}` | Product stock summary only when intentionally testing a warehouse location; send this instead of `X-Pharmacy-Id` |
 
@@ -336,6 +336,180 @@ This endpoint returns server-side aggregates for the dashboard cards and charts,
 
 `today.billCount` and `today.revenue` include bills created today. `today.pendingPayments` is a count of all bills still marked `PARTIAL` or `UNPAID`, regardless of age. Revenue uses `totalNetAmountAfterRoundOff` when present, otherwise `totalNetAmount`. `paymentStatus` and `patientVisits` cover all bills for the selected pharmacy; bills without a customer type are omitted from `patientVisits`.
 
+## 8. Stock adjustment list
+
+- Method: `GET`
+- URL: `{{baseUrl}}/stock-adjustment/allStockAdjustment`
+- Permission: authenticated user needs `STOCK_ADJUSTMENT/STOCK_ADJUSTMENT/VIEW`.
+- Query params:
+
+  | Key | Example | Meaning |
+  | --- | --- | --- |
+  | `page` | `0` | First page |
+  | `size` | `20` | Page size (maximum 100) |
+  | `search` | `para` | Optional search across adjustment number, product name, and batch number |
+  | `reason` | `Damaged` | Optional; exact, case-sensitive `stockAdjustmentReason` |
+
+- Postman URL examples:
+  - `{{baseUrl}}/stock-adjustment/allStockAdjustment?page=0&size=20`
+  - `{{baseUrl}}/stock-adjustment/allStockAdjustment?page=0&size=20&search=SA-2026&reason=Damaged`
+- Headers: common JWT plus `X-Pharmacy-Id`, or `X-Warehouse-Id` for a warehouse. For a pharmacy, the user must be assigned to it.
+- Example `200 OK` response:
+
+```json
+{
+  "content": [
+    {
+      "stockAdjustmentId": 31,
+      "pharmacyId": "{{pharmacyId}}",
+      "warehouseId": null,
+      "productId": "PROD-001",
+      "productName": "Paracetamol 500 mg",
+      "batchId": "BATCH-77",
+      "batchNumber": "PCM2611",
+      "stockAdjustmentNo": "SA-2026-00031",
+      "stockAdjustmentDate": "2026-12-14T16:20:00",
+      "actualStockQty": 120,
+      "adjustmentQty": 5,
+      "adjustmentType": "DECREASE",
+      "adjustmentValue": 60,
+      "stockAdjustmentReason": "Damaged",
+      "stockAdjustmentRemarks": "Strip torn",
+      "createdBy": "12",
+      "createdAt": "2026-12-14T16:20:00",
+      "modifiedBy": null,
+      "modifiedAt": null
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+This used to return a bare JSON array of every adjustment. It is now a page envelope, newest first.
+
+## 9. User list (paged)
+
+- Method: `GET`
+- URL: `{{baseUrl}}/user/page`
+- Permission: authenticated user needs `USER_MANAGEMENT/USER_MANAGEMENT/VIEW`.
+- Query params (all optional):
+
+  | Key | Example | Meaning |
+  | --- | --- | --- |
+  | `page` | `0` | First page |
+  | `size` | `20` | Page size (maximum 100) |
+  | `search` | `ravi` | Full name, email, or employee ID |
+  | `role` | `PHARMACIST` | Exact role name from `/user/filter-options` |
+  | `location` | `Bengaluru` | Exact pharmacy city from `/user/filter-options` |
+  | `status` | `Active` | `Active` or `Inactive` (exact case); `Inactive` also returns users with no status |
+  | `sort` | `asc` | `asc` / `desc` by full name; omitted = by user ID |
+
+- Postman URL examples:
+  - `{{baseUrl}}/user/page?page=0&size=20`
+  - `{{baseUrl}}/user/page?page=0&size=20&role=PHARMACIST&location=Bengaluru&status=Active&sort=asc`
+  - `{{baseUrl}}/user/page?search=ravi`
+- Headers: `Authorization: Bearer {{accessToken}}`, `Accept: application/json`. Scope comes from the caller's organization, so no pharmacy header is needed.
+- Example `200 OK` response:
+
+```json
+{
+  "content": [
+    {
+      "userId": "USR-0042",
+      "fullName": "Ravi Kumar",
+      "userEmail": "ravi@example.com",
+      "employeeId": "EMP-104",
+      "roleId": 3,
+      "roleName": "PHARMACIST",
+      "pharmacyCities": ["Bengaluru"],
+      "userStatus": "Active",
+      "warehouses": []
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+Super Admin users appear only when the caller is a Super Admin. `GET /user/all` still returns the full unpaged list.
+
+## 10. User filter options
+
+- Method: `GET`
+- URL: `{{baseUrl}}/user/filter-options`
+- Permission: `USER_MANAGEMENT/USER_MANAGEMENT/VIEW`.
+- Query params: none. Headers: same as request 9.
+- Example `200 OK` response (returned directly, not wrapped in `message` / `data`):
+
+```json
+{
+  "roles": ["ADMIN", "PHARMACIST"],
+  "locations": ["Bengaluru", "Mysuru"]
+}
+```
+
+Use these exact strings for `role` and `location` in request 9.
+
+## 11. Warehouse (stock) return list
+
+- Method: `GET`
+- URL: `{{baseUrl}}/warehouse-return/getAll`
+- Permission: authenticated user needs `WAREHOUSE_RETURN/WAREHOUSE_RETURN/VIEW`.
+- Query params (all optional):
+
+  | Key | Example | Meaning |
+  | --- | --- | --- |
+  | `page` | `0` | First page |
+  | `size` | `20` | Page size (maximum 100) |
+  | `search` | `SR-2026` | Stock return number, or a product name / batch number on any line |
+  | `stockReturnType` | `Pharmacy Inventory` | `Damaged – Inter-Store Transfer` or `Pharmacy Inventory`; case, spaces and dash type ignored. `All` = no filter |
+  | `status` | `Pending Receipt` | `Draft`, `Pending Receipt`, `Complete` (or `DRAFT`, `PENDING_RECEIPT`, `COMPLETE`). `All` = no filter |
+  | `fromDate` | `2026-12-01` | Returns dated on or after this day |
+  | `toDate` | `2026-12-15` | Returns dated on or before this day (whole day included) |
+  | `fromPharmacyId` | `{{pharmacyId}}` | Warehouse callers only: returns sent by this pharmacy. Ignored with `X-Pharmacy-Id` |
+
+- Postman URL examples:
+  - `{{baseUrl}}/warehouse-return/getAll?page=0&size=20`
+  - `{{baseUrl}}/warehouse-return/getAll?fromPharmacyId={{pharmacyId}}&status=Pending%20Receipt` (with `X-Warehouse-Id`)
+  - `{{baseUrl}}/warehouse-return/getAll?stockReturnType=Damaged%20-%20Inter-Store%20Transfer&status=PENDING_RECEIPT`
+  - `{{baseUrl}}/warehouse-return/getAll?stockReturnType=Pharmacy%20Inventory&status=Complete&fromDate=2026-12-01&toDate=2026-12-15`
+  - `{{baseUrl}}/warehouse-return/getAll?search=para&stockReturnType=All&status=All`
+- Headers: common JWT plus `X-Pharmacy-Id` (returns this pharmacy raised; the user must be assigned to it), or `X-Warehouse-Id` (returns sent to this warehouse).
+- Example `200 OK` response:
+
+```json
+{
+  "content": [
+    {
+      "warehouseReturnId": 12,
+      "fromPharmacyId": "{{pharmacyId}}",
+      "toWarehouseId": "WH-001",
+      "toWarehouseName": "Central Warehouse",
+      "stockReturnNo": "SR-2026-00012",
+      "stockReturnDate": "2026-12-14T11:05:00",
+      "stockReturnType": "Pharmacy Inventory",
+      "stockReturnStatus": "Pending Receipt",
+      "totalReturnProducts": 2,
+      "totalReturnQuantity": 40,
+      "totalReceivedQuantity": null,
+      "totalNotReceivedQuantity": null,
+      "warehouseReturnDetails": [ { "...": "same line shape as before" } ]
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+This used to return a bare JSON array of every return. It is now a page envelope, newest first; each row's shape is unchanged.
+
 ## Suggested manual checks
 
-For each list URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. For the exact bill lookup, try an existing bill number in the selected pharmacy, an unknown number, and a number belonging to another pharmacy; only the first should return a bill. For the dashboard summary, compare today's totals and the payment/customer-type breakdowns with the selected pharmacy's bills, confirm exactly 30 date points are returned, and verify dates with no bills have zero values. For the sales return list, check a date range that includes a return made late on `toDate` (it should be included), each `customerType` against the bill's type, and an invalid value such as `customerType=FOO` or `fromDate=11-12-2026` (expect `400`). For the product stock summary, check each `status` value against the rows' `overallStatus` and stock, confirm `count`/`totalPages` shrink with filters and that a later page of a filtered result has no repeats, confirm `categoryId` and `manufacturer` values from `/stock-summary/filter-options` return only matching products, and repeat one filtered request with `X-Warehouse-Id`. Also check `size=500` on a list endpoint to confirm the effective response size is capped at 100. For billing list and sales-return routes, verify that the user has the required permission; the dashboard summary has no method-level permission check. Without a valid JWT expect an authentication error.
+For each list URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. For the exact bill lookup, try an existing bill number in the selected pharmacy, an unknown number, and a number belonging to another pharmacy; only the first should return a bill. For the dashboard summary, compare today's totals and the payment/customer-type breakdowns with the selected pharmacy's bills, confirm exactly 30 date points are returned, and verify dates with no bills have zero values. For the sales return list, check a date range that includes a return made late on `toDate` (it should be included), each `customerType` against the bill's type, and an invalid value such as `customerType=FOO` or `fromDate=11-12-2026` (expect `400`). For the product stock summary, check each `status` value against the rows' `overallStatus` and stock, confirm `count`/`totalPages` shrink with filters and that a later page of a filtered result has no repeats, confirm `categoryId` and `manufacturer` values from `/stock-summary/filter-options` return only matching products, and repeat one filtered request with `X-Warehouse-Id`. For the stock adjustment list, confirm the response is now an envelope, that newest adjustments come first, that `reason` with different casing returns nothing, and that a pharmacy the user isn't assigned to is refused. For the warehouse return list, check each `stockReturnType` (also with a hyphen instead of the en dash, and in lower case) and each `status`. Check that `All` returns the same as omitting the param, that `status=FOO` returns `400`, and that a return dated late on `toDate` is included. Search by a product name that appears on two lines of one return; the return should be listed once. Repeat with `X-Warehouse-Id` to see the returns sent to that warehouse. For the user list, compare `totalElements` (no filters) with the length of `/user/all`. Then check, with a non–Super Admin caller and again with a Super Admin caller, that Super Admins and their role are hidden or shown in both `/user/page` and `/user/filter-options`. Also confirm that a user at two pharmacies in the same city appears once under that `location`, that `status=Inactive` includes users with no status, and that paging with `sort=asc` has no repeats across pages. Also check `size=500` on a list endpoint to confirm the effective response size is capped at 100. For billing list and sales-return routes, verify that the user has the required permission; the dashboard summary has no method-level permission check. Without a valid JWT expect an authentication error.

@@ -8,8 +8,11 @@ import tiameds.pharmabackend.dto.FeaturePermissionsDto;
 import org.springframework.web.multipart.MultipartFile;
 import tiameds.pharmabackend.dto.UpdateUserRequestDto;
 import tiameds.pharmabackend.dto.UserDetailsDto;
+import tiameds.pharmabackend.dto.UserFilterOptionsDto;
 import tiameds.pharmabackend.dto.UserImageDto;
+import tiameds.pharmabackend.dto.UserListFilter;
 import tiameds.pharmabackend.dto.UserPharmacyNameDto;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.UserStatusDto;
 import tiameds.pharmabackend.dto.UserSummaryDto;
 import tiameds.pharmabackend.entity.UserDetails;
@@ -29,6 +32,16 @@ public interface UserDetailsService {
             CreateUserRequestDto request);
 
     List<UserSummaryDto> getAllUsers(String currentUserId);
+
+    /**
+     * One page of the user list of the current user's organization, filtered
+     * on the server. Super Admins are left out unless the caller is one.
+     */
+    PageResponse<UserSummaryDto> getUserPage(
+            String currentUserId, int page, int size, UserListFilter filter);
+
+    /** Choices for the role and location filters of {@link #getUserPage}. */
+    UserFilterOptionsDto getUserFilterOptions(String currentUserId);
 
     /**
      * Users of the current user's organization with their pharmacy ids. When

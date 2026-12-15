@@ -1,16 +1,18 @@
 package tiameds.pharmabackend.controller.warehouse;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.warehouse.WarehouseReturnDto;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.warehouse.WarehouseReturnService;
 
-import java.util.List;
+import java.time.LocalDate;
 
 @RestController
 @RequestMapping("/warehouse-return")
@@ -37,17 +39,38 @@ public class WarehouseReturnController {
     }
 
 
+    // One page of returns at the caller's pharmacy (raised) or warehouse
+    // (received), newest first. page is zero-based; size is capped at
+    // PageResponse.MAX_SIZE. search matches return no., product name, batch no.
+    // stockReturnType (e.g. "Damaged – Inter-Store Transfer", "Pharmacy
+    // Inventory") ignores case, spaces and dashes; status takes the label or
+    // constant (Draft / PENDING_RECEIPT / Complete). "All" or blank = no filter.
+    // fromDate / toDate (yyyy-MM-dd) bound stockReturnDate, both days included.
+    // fromPharmacyId narrows a warehouse's incoming returns to one pharmacy;
+    // a pharmacy caller only ever sees its own, so there it is ignored.
     @PreAuthorize("@access.has('WAREHOUSE_RETURN/WAREHOUSE_RETURN/VIEW')")
     @GetMapping("/getAll")
     public ResponseEntity<?> getAllWarehouseReturns(
-            @AuthenticationPrincipal CustomUserDetails currentUser) {
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String stockReturnType,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate,
+            @RequestParam(required = false) String fromPharmacyId) {
 
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        List<WarehouseReturnDto> warehouseReturns =
-                warehouseReturnService.getAllWarehouseReturns(currentUser.getUser());
+        PageResponse<WarehouseReturnDto> warehouseReturns =
+                warehouseReturnService.getAllWarehouseReturns(
+                        currentUser.getUser(), page, size, search,
+                        stockReturnType, status, fromDate, toDate, fromPharmacyId);
 
         return ResponseEntity.ok(warehouseReturns);
     }

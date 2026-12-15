@@ -2,6 +2,7 @@ package tiameds.pharmabackend.repository.purchase;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -11,29 +12,11 @@ import java.util.List;
 import java.util.Optional;
 
 @Repository
-public interface StockAdjustmentRepository extends JpaRepository<StockAdjustment, Long> {
+public interface StockAdjustmentRepository extends JpaRepository<StockAdjustment, Long>,
+        JpaSpecificationExecutor<StockAdjustment> {
 
-    // Product and batch are shown on every row of the adjustment list, so they
-    // are fetched with the adjustment instead of one lazy load per row.
-    @Query("""
-        SELECT sa
-        FROM StockAdjustment sa
-        LEFT JOIN FETCH sa.product
-        LEFT JOIN FETCH sa.batch
-        WHERE sa.pharmacyId = :pharmacyId
-        ORDER BY sa.stockAdjustmentId DESC
-    """)
-    List<StockAdjustment> findByPharmacyId(@Param("pharmacyId") String pharmacyId);
-
-    @Query("""
-        SELECT sa
-        FROM StockAdjustment sa
-        LEFT JOIN FETCH sa.product
-        LEFT JOIN FETCH sa.batch
-        WHERE sa.warehouseId = :warehouseId
-        ORDER BY sa.stockAdjustmentId DESC
-    """)
-    List<StockAdjustment> findByWarehouseId(@Param("warehouseId") String warehouseId);
+    // The adjustment list is paged through JpaSpecificationExecutor; see
+    // StockAdjustmentServiceImpl.stockAdjustmentListSpec.
 
     long countByPharmacyId(String pharmacyId);
 

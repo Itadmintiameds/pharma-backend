@@ -7,6 +7,8 @@
 - Commit date: 3 December 2026
 - Scope: five GET list endpoints, their service/repository implementations, a shared paging DTO, and a shared fuzzy-search helper.
 - Follow-up (uncommitted, 11 December 2026): date-range and customer-type filters on the sales return list; category, status, manufacturer, stock-level and expiry filters on the product stock summary; new `GET /product/stock-summary/filter-options`.
+- Follow-up (uncommitted, 15 December 2026): stock adjustment list paginated with search and reason filter; new paginated, filtered user list `GET /user/page` and its `GET /user/filter-options`.
+- Follow-up (uncommitted, 15 December 2026): warehouse (stock) return list `GET /warehouse-return/getAll` paginated with search, stock return type, status, date-range and sending-pharmacy (`fromPharmacyId`, warehouse callers) filters.
 
 ## Endpoints changed
 
@@ -78,6 +80,90 @@ Thresholds are constants in `ProductServiceImpl`: `LOW_STOCK_MAX = 10`, `SLOW_MO
 
 Categories are de-duplicated by ID and sorted by name (case-insensitive, nulls last); manufacturers are de-duplicated and sorted case-insensitively, blanks skipped. Like `/stock-summary`, the route has no method-level `@PreAuthorize`.
 
+### Stock adjustment list
+
+`GET /stock-adjustment/allStockAdjustment` previously returned every adjustment at the caller's location as a bare JSON array. It now returns `PageResponse<StockAdjustmentDto>` and accepts:
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `page` | `0` | Zero-based page |
+| `size` | `20` | Page size, capped at 100 |
+| `search` | none | Adjustment number, product name, batch number (fuzzy: case, spaces and punctuation ignored) |
+| `reason` | none | `stockAdjustmentReason`, exact and case-sensitive after trimming |
+
+Ordering is unchanged: `stockAdjustmentId` descending (newest first). Scope is unchanged too: adjustments at the current warehouse (`warehouseId`) or pharmacy (`pharmacyId`), and for a pharmacy the caller must still be assigned to it. The `STOCK_ADJUSTMENT/STOCK_ADJUSTMENT/VIEW` permission still applies.
+
+The two unpaged repository finders `findByPharmacyId` / `findByWarehouseId` were replaced by one specification, `stockAdjustmentListSpec`, which takes the location column as a parameter. Product and batch are fetch-joined for result rows (they appear on every row and are searched) and plain-joined in the count query, the same pattern as billing and sales returns.
+
+### Warehouse return list
+
+`GET /warehouse-return/getAll` previously returned every stock return of the caller's location as a bare JSON array, with all lines fetched. It now returns `PageResponse<WarehouseReturnDto>` and accepts:
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `page` | `0` | Zero-based page |
+| `size` | `20` | Page size, capped at 100 |
+| `search` | none | Stock return number, or product name / batch number on any of its lines (fuzzy) |
+| `stockReturnType` | none | `Damaged – Inter-Store Transfer` or `Pharmacy Inventory`. Compared on letters and digits only, lower-cased, so case, spaces and the kind of dash don't matter (`damaged - inter store transfer` matches). Exact otherwise, not a substring match |
+| `status` | none | `Draft`, `Pending Receipt`, `Complete`, or the constant names `DRAFT`, `PENDING_RECEIPT`, `COMPLETE` (case-insensitive). An unknown value returns `400` |
+| `fromDate` | none | `yyyy-MM-dd`; `stockReturnDate >= fromDate 00:00` |
+| `toDate` | none | `yyyy-MM-dd`; `stockReturnDate < toDate+1 00:00`, so the whole end day is included |
+| `fromPharmacyId` | none | Pharmacy ID (e.g. `SUDOC0001`), exact match. Narrows a warehouse's incoming returns to the ones sent by that pharmacy. Ignored for a pharmacy caller, whose list is already only its own returns |
+
+`stockReturnType` and `status` also treat `All`, `All Types` and `All Status` (any case) as no filter, so the screen can send its "All" choice as is. A malformed date fails parameter binding (`400`).
+
+Ordering is unchanged: `warehouseReturnId` descending (newest first). Scope is unchanged too: a pharmacy sees the returns it raised (`fromPharmacyId`, and the caller must be assigned to it); a warehouse sees the returns sent to it (`toWarehouseId`). Deleted returns are excluded. Each row keeps the same shape, including `warehouseReturnDetails` and `toWarehouseName`. The `WAREHOUSE_RETURN/WAREHOUSE_RETURN/VIEW` permission still applies.
+
+**Two-step load**, as for the user list. Lines are a collection, so they can't be fetch-joined into a paged query. `warehouseReturnListSpec` selects only the page's returns. Then `findAllByIdInWithDetails` loads their lines, products, batches and packaging in one query, and the rows are put back in page order. The product/batch search uses an `EXISTS` subquery on the lines, so a return with several matching lines is counted once. Warehouse names for the page are read with one `findAllById` instead of one lookup per row.
+
+The unpaged finders `findByFromPharmacyId` / `findByToWarehouseId` were removed (no other callers). `getById` is unchanged.
+
+### User list (paged)
+
+`GET /user/page` is a new, server-side paged and filtered version of the user management list. `GET /user/all` is untouched for screens that still need every user at once.
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `page` | `0` | Zero-based page |
+| `size` | `20` | Page size, capped at 100 |
+| `search` | none | Full name, email, employee ID (fuzzy) |
+| `role` | none | Role name, exact match (as listed by `/user/filter-options`) |
+| `location` | none | Pharmacy city, exact match; the user must work at at least one pharmacy in that city |
+| `status` | none | `Active` or `Inactive`, exact match on `userStatus`; `Inactive` also matches users whose status is null (the list shows them as Inactive) |
+| `sort` | by user ID | `asc` / `desc` sort by full name, case-insensitive; user ID is always the last sort key so pages never overlap |
+
+The response is `PageResponse<UserSummaryDto>` (`content`, `page`, `size`, `totalElements`, `totalPages`); each row has the same shape as `/user/all`, including `pharmacyCities` and `warehouses`. Requires `USER_MANAGEMENT/USER_MANAGEMENT/VIEW`.
+
+Rules carried over from the user list screen, now on the server:
+
+- Only users of the caller's organization are listed.
+- Super Admins are hidden unless the caller is a Super Admin. The role name is compared with only its letters, lower-cased (`regexp_replace(lower(roleName), '[^a-z]', '', 'g') = 'superadmin'`), so `SUPER ADMIN`, `Super_Admin` and `superadmin` are all treated as Super Admin.
+
+**Two-step load.** Pharmacies and warehouses are collections, and Hibernate cannot fetch-join a collection into a paged query without paging in memory. So the paged query selects only the users for the page (with the role joined for filtering), then `findAllByUserIdInWithPharmacies` loads those users' pharmacies and warehouses in one more query and the rows are put back in page order. The location filter uses an `EXISTS` subquery instead of a join, so a user at two pharmacies in the same city is counted once.
+
+### User filter options
+
+`GET /user/filter-options` returns the dropdown values for `/user/page`:
+
+```json
+{ "roles": ["ADMIN", "PHARMACIST"], "locations": ["Bengaluru", "Mysuru"] }
+```
+
+They come from one `SELECT DISTINCT roleName, pharmacyCity` projection (`findRoleCitiesByOrganizationId`) over the organization's users, so no user entities are loaded. The same Super Admin rule applies: a non–Super Admin caller is not offered the Super Admin role or cities that only Super Admins are in. Values are de-duplicated and sorted case-insensitively; blanks are skipped. Requires `USER_MANAGEMENT/USER_MANAGEMENT/VIEW`. Unlike the product filter options, this response is returned directly, not wrapped in `message` / `data`.
+
+## Why the new filter and options DTOs were added
+
+Each filtered list in this follow-up comes with two small new DTOs:
+
+| List | Filter class (request) | Options DTO (response) |
+| --- | --- | --- |
+| `/product/stock-summary` | `ProductStockSummaryFilter` | `ProductStockFilterOptionsDto` |
+| `/user/page` | `UserListFilter` | `UserFilterOptionsDto` |
+
+**Filter class.** A list with five or more optional query params would otherwise need that many `@RequestParam` arguments on the controller method, repeated through the service interface and implementation. Binding them into one class with `@ModelAttribute` keeps the signatures short (`page, size, filter`). New filters can be added without touching every layer. Each field can also be documented in one place. Spring fills it from query params of the same name, so the URL format is unchanged: `?role=ADMIN&status=Active`. The product filter also has a method, `needsComputedFilter()`, that decides which execution path to use. Stock adjustment and sales return have only one or three extra params, so they keep plain `@RequestParam`s.
+
+**Options DTO.** Dropdown choices used to be derived on the client from the full list it had downloaded. Once the list is paged, the client only has one page, so it can no longer see every role, city, category or manufacturer. The `filter-options` endpoints return the full set of distinct values for the caller's scope, and the options DTO is the response shape for that. They are Java `record`s because they are read-only response values.
+
 The billing, customer, doctor, and sales-return routes retain their existing authentication/authorization checks. The product stock summary response retains `message` and `data`, changes `count` to the total matching records across all pages, and adds `page`, `size`, and `totalPages`. Its `data` contains only the requested page. The other four return `PageResponse<T>` with `content`, `page`, `size`, `totalElements`, and `totalPages`.
 
 Example: `GET /allCustomer?page=1&size=20&search=9845%2012` asks for the second page and searches normalized customer name, phone, and patient number fields.
@@ -115,6 +201,10 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `SalesReturnController.getAllSalesReturns`: accepts and forwards the same parameters plus optional `fromDate`, `toDate` (ISO dates) and `customerType`.
 - `ProductController.getProductStockSummaries`: binds `search` and the new filters into `ProductStockSummaryFilter` via `@ModelAttribute`, forwards them, and constructs the product endpoint's paged JSON response.
 - `ProductController.getProductStockFilterOptions`: new `GET /product/stock-summary/filter-options`, wraps `ProductStockFilterOptionsDto` in `message` / `data`.
+- `StockAdjustmentController.getAllStockAdjustments`: accepts `page`, `size`, `search`, `reason`; returns `PageResponse<StockAdjustmentDto>` instead of a list.
+- `WarehouseReturnController.getAllWarehouseReturns`: accepts `page`, `size`, `search`, `stockReturnType`, `status`, `fromDate`, `toDate` (ISO dates); returns `PageResponse<WarehouseReturnDto>` instead of a list.
+- `UserDetailsController.getUserPage` (new): `GET /user/page`, binds `UserListFilter` via `@ModelAttribute`.
+- `UserDetailsController.getUserFilterOptions` (new): `GET /user/filter-options`.
 
 ### Service contracts and implementations
 
@@ -128,6 +218,11 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `ProductServiceImpl.matchesStockFilter` (new, private static): applies `status`, `manufacturer`, `stockLevel`, `expiryWithinDays`, `hasExpired`, `hasNearExpiry` to a built summary.
 - `ProductServiceImpl.netUnitsSoldByProductName` (new, private): pages through the inventory sales report for the `SLOW_MOVING` status; only called when that status is requested.
 - `ProductService.getProductStockFilterOptions` / `ProductServiceImpl.getProductStockFilterOptions` (new): distinct categories and manufacturers of the location's products.
+- `StockAdjustmentService.getAllStockAdjustments` / `StockAdjustmentServiceImpl.getAllStockAdjustments`: now take `page, size, search, reason` and return `PageResponse<StockAdjustmentDto>`. The pharmacy access check is kept; new private `stockAdjustmentListSpec(locationColumn, locationId, term, reason)` does scope, search, reason, and fetch-versus-join for count queries.
+- `WarehouseReturnService.getAllWarehouseReturns` / `WarehouseReturnServiceImpl.getAllWarehouseReturns`: now take `page, size, search, stockReturnType, status, fromDate, toDate` and return `PageResponse<WarehouseReturnDto>`. The pharmacy access check is kept. New private `warehouseReturnListSpec` (location scope, not deleted, search with `EXISTS` over line product/batch, normalized type equality, status, date range) and `isAllOrBlank` (`All` / `All Types` / `All Status` / blank = no filter). Lines are loaded for the page's IDs in a second query; warehouse names in one batch lookup.
+- `UserDetailsService.getUserPage` / `UserDetailsServiceImpl.getUserPage` (new): paged query via `userListSpec`, then a second query to load pharmacies and warehouses for the page's user IDs.
+- `UserDetailsService.getUserFilterOptions` / `UserDetailsServiceImpl.getUserFilterOptions` (new): distinct roles and pharmacy cities, Super Admin rows skipped for non–Super Admin callers.
+- `UserDetailsServiceImpl` private helpers (new): `userListSpec` (org scope, Super Admin exclusion, search, role, `EXISTS` city subquery, status with null-as-Inactive), `userListSort`, `lettersOnly` (SQL `regexp_replace` for role-name comparison), `isSuperAdmin` / `isSuperAdminRoleName`, `trimToEmpty`. `getOrganizationIdOfUser` now delegates to the new `getUserWithOrganization`.
 
 ### Repositories and shared helpers
 
@@ -136,18 +231,28 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `InventoryRepository.findStockForProducts` and `WarehouseInventoryRepository.findStockForProducts`: retrieve batch-bearing stock rows for selected product IDs at one pharmacy or warehouse.
 - `SalesReturnDetailsRepository.sumReturnedQuantityByBillingIds`: replaces the pharmacy-wide aggregate with an aggregate restricted to the current bill IDs.
 - `SalesReturnRepository.findAllByBilling_BillingIdInOrderBySalesReturnIdAsc`: supports the current bill page's return-document enrichment; the old pharmacy-wide list finder was removed.
-- `PageResponse` and `FuzzySearch`: new shared DTO/helper classes described above.
+- `PageResponse` and `FuzzySearch`: new shared DTO/helper classes described above. `FuzzySearch.equalsNormalized` (new) compares a column with a value after the same letters-and-digits reduction, used for the free-text `stockReturnType`.
+- `WarehouseReturnRepository`: now extends `JpaSpecificationExecutor`; the unpaged `findByFromPharmacyId` / `findByToWarehouseId` were replaced by `findAllByIdInWithDetails(ids)`, which fetch-joins lines, products, batches and packaging for one page's IDs.
+- `StockAdjustmentRepository`: now extends `JpaSpecificationExecutor`; the unpaged `findByPharmacyId` / `findByWarehouseId` fetch queries were removed (no other callers).
+- `UserDetailsRepository`: now extends `JpaSpecificationExecutor`; new `findAllByUserIdInWithPharmacies` (fetch-joins pharmacies and warehouses for a list of IDs) and `findRoleCitiesByOrganizationId` (distinct role / city projection `UserRoleCityRow`).
 
 ### New DTOs
 
 - `dto/product/ProductStockSummaryFilter`: Lombok `@Data` query-param holder for `/product/stock-summary`; `needsComputedFilter()` decides between the database-paged and in-memory paths.
 - `dto/product/ProductStockFilterOptionsDto`: record of `categories` (`CategoryOption(productCategoryId, productCategoryName)`) and `manufacturers` (strings).
+- `dto/UserListFilter`: Lombok `@Data` query-param holder for `/user/page` (`search`, `role`, `location`, `status`, `sort`).
+- `dto/UserFilterOptionsDto`: record of `roles` and `locations` (strings) for `/user/filter-options`.
+
+See "Why the new filter and options DTOs were added" above for the reasoning.
 
 ## Known trade-offs
 
 - The stock-summary computed-filter path loads every product and stock row for the location per request, so its cost grows with catalogue size rather than page size. If it becomes slow, candidates for moving into SQL are `stockLevel`/`LOW_STOCK` (aggregate stock per product) and `hasExpired`/`hasNearExpiry`/`expiryWithinDays` (batch expiry dates).
 - `SLOW_MOVING` adds the inventory sales report query, one call per 100 report rows, and matches sales to products by name, so two products with the same name share their sales count.
 - `getProductStockFilterOptions` loads all of the location's products to collect distinct values; a `SELECT DISTINCT` query would be cheaper if the catalogue grows large.
+- User and stock-adjustment search runs `regexp_replace` on each searched column, so it can't use a plain B-tree index. That is fine at current sizes; an expression or trigram index would be needed for large tables, the same as the other fuzzy-searched lists.
+- `stockReturnType` is stored as free text, not an enum. The filter ignores case, spacing and dashes, but a type saved with a different spelling (for example `Damage – Inter Store`) won't match. The type comparison and the return-number / product / batch search also run `regexp_replace` per row, so they can't use a plain index.
+- `role`, `location`, `status` (user list) and `reason` (stock adjustment) are exact, case-sensitive matches. Clients should send the values exactly as `/user/filter-options` or the stored data spell them (for example `Active`, not `active`).
 
 ## Imports and dependencies
 
@@ -165,4 +270,7 @@ PostgreSQL's built-in `regexp_replace` function is invoked through the JPA Crite
 - Product `count` changes meaning from the size of the returned list to the total number of matching products; use `size` and `totalPages` for page metadata.
 - Search is substring matching after punctuation and whitespace removal. A query consisting only of punctuation/spacing normalizes to empty and returns an unfiltered page.
 - `page` is zero-based. `size` is limited to 100, including when a larger value is requested.
+- **Breaking:** `GET /stock-adjustment/allStockAdjustment` now returns a page envelope instead of a bare array, and only the first 20 rows by default. Clients must read `content` and page with `page` / `size`.
+- **Breaking:** `GET /warehouse-return/getAll` now returns a page envelope instead of a bare array, and only the first 20 rows by default. Clients must read `content` and page with `page` / `size`.
+- `GET /user/all` is unchanged; move the user management screen to `/user/page` + `/user/filter-options` to get server-side paging.
   

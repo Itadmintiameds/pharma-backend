@@ -1,6 +1,16 @@
 package tiameds.pharmabackend.service.impl;
 
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,8 +25,11 @@ import tiameds.pharmabackend.dto.CurrentUserPermissionsDto;
 import tiameds.pharmabackend.dto.FeaturePermissionsDto;
 import tiameds.pharmabackend.dto.UpdateUserRequestDto;
 import tiameds.pharmabackend.dto.UserDetailsDto;
+import tiameds.pharmabackend.dto.UserFilterOptionsDto;
 import tiameds.pharmabackend.dto.UserImageDto;
+import tiameds.pharmabackend.dto.UserListFilter;
 import tiameds.pharmabackend.dto.UserPharmacyNameDto;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.UserStatusDto;
 import tiameds.pharmabackend.dto.UserSummaryDto;
 import tiameds.pharmabackend.entity.PharmaFeature;
@@ -33,6 +46,7 @@ import tiameds.pharmabackend.repository.PharmaRolesRepository;
 import tiameds.pharmabackend.repository.PharmacyDetailsRepository;
 import tiameds.pharmabackend.repository.UserDetailsRepository;
 import tiameds.pharmabackend.repository.UserFeaturePermissionRepository;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.repository.warehouse.WarehouseRepository;
 import tiameds.pharmabackend.security.PermissionCodeFormatter;
 import tiameds.pharmabackend.service.S3Service;
@@ -46,8 +60,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -73,6 +90,11 @@ public class UserDetailsServiceImpl implements UserDetailsService {
 
     private static final DateTimeFormatter IMAGE_TIMESTAMP_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+
+    // "SUPER ADMIN" reduced to lower-case letters; see lettersOnly.
+    private static final String SUPER_ADMIN_LETTERS = "superadmin";
+
+    private static final String INACTIVE_STATUS = "Inactive";
 
 //    @Override
 //    public UserDetailsDto registerUser(UserDetailsDto userDetailsDto) {
@@ -677,6 +699,171 @@ public class UserDetailsServiceImpl implements UserDetailsService {
 
     @Override
     @Transactional(readOnly = true)
+    public PageResponse<UserSummaryDto> getUserPage(
+            String currentUserId, int page, int size, UserListFilter filter) {
+
+        UserDetails caller = getUserWithOrganization(currentUserId);
+        UserListFilter f = filter == null ? new UserListFilter() : filter;
+
+        Page<UserDetails> users = userDetailsRepository.findAll(
+                userListSpec(
+                        caller.getOrganization().getOrganizationId(),
+                        isSuperAdmin(caller.getRole()),
+                        FuzzySearch.normalize(f.getSearch()),
+                        trimToEmpty(f.getRole()),
+                        trimToEmpty(f.getLocation()),
+                        trimToEmpty(f.getStatus())),
+                PageResponse.request(page, size, userListSort(f.getSort())));
+
+        // The page only picked the users; their pharmacies and warehouses are
+        // loaded in one more query, then put back in the page's order.
+        List<String> userIds = users.getContent().stream().map(UserDetails::getUserId).toList();
+
+        Map<String, UserDetails> loaded = userIds.isEmpty()
+                ? Map.of()
+                : userDetailsRepository.findAllByUserIdInWithPharmacies(userIds).stream()
+                        .collect(Collectors.toMap(UserDetails::getUserId, Function.identity(), (a, b) -> a));
+
+        List<UserSummaryDto> content = userIds.stream()
+                .map(loaded::get)
+                .filter(Objects::nonNull)
+                .map(userDetailsMapper::toSummaryDto)
+                .toList();
+
+        return PageResponse.of(users, content);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public UserFilterOptionsDto getUserFilterOptions(String currentUserId) {
+
+        UserDetails caller = getUserWithOrganization(currentUserId);
+        boolean includeSuperAdmins = isSuperAdmin(caller.getRole());
+
+        Set<String> roles = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> locations = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+
+        for (UserDetailsRepository.UserRoleCityRow row :
+                userDetailsRepository.findRoleCitiesByOrganizationId(
+                        caller.getOrganization().getOrganizationId())) {
+
+            // The same users the list shows: a Super Admin's role and cities
+            // are only offered to another Super Admin.
+            if (!includeSuperAdmins && isSuperAdminRoleName(row.getRoleName())) {
+                continue;
+            }
+
+            if (row.getRoleName() != null && !row.getRoleName().isBlank()) {
+                roles.add(row.getRoleName());
+            }
+            if (row.getPharmacyCity() != null && !row.getPharmacyCity().isBlank()) {
+                locations.add(row.getPharmacyCity());
+            }
+        }
+
+        return new UserFilterOptionsDto(new ArrayList<>(roles), new ArrayList<>(locations));
+    }
+
+    // Users of one organization, narrowed by the list's filters. Super Admins
+    // are left out unless includeSuperAdmins.
+    private static Specification<UserDetails> userListSpec(
+            Long organizationId, boolean includeSuperAdmins,
+            String term, String role, String location, String status) {
+
+        return (root, query, cb) -> {
+
+            Join<UserDetails, PharmaRoles> roleJoin = root.join("role", JoinType.LEFT);
+
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("organization").get("organizationId"), organizationId));
+
+            if (!includeSuperAdmins) {
+                predicates.add(cb.or(
+                        cb.isNull(roleJoin.get("roleName")),
+                        cb.notEqual(lettersOnly(cb, roleJoin.get("roleName")), SUPER_ADMIN_LETTERS)));
+            }
+
+            if (!term.isEmpty()) {
+                predicates.add(FuzzySearch.anyContains(
+                        cb,
+                        term,
+                        root.get("fullName"),
+                        root.get("userEmail"),
+                        root.get("employeeId")));
+            }
+
+            if (!role.isEmpty()) {
+                predicates.add(cb.equal(roleJoin.get("roleName"), role));
+            }
+
+            // A subquery rather than a join, so a user at two pharmacies in the
+            // city is not counted twice.
+            if (!location.isEmpty()) {
+                Subquery<String> atLocation = query.subquery(String.class);
+                Root<UserDetails> user = atLocation.from(UserDetails.class);
+                Join<UserDetails, PharmacyDetails> pharmacy = user.join("pharmacies");
+                atLocation.select(user.get("userId")).where(
+                        cb.equal(user.get("userId"), root.get("userId")),
+                        cb.equal(pharmacy.get("pharmacyCity"), location));
+                predicates.add(cb.exists(atLocation));
+            }
+
+            // The list shows a user with no status as Inactive, so the filter does too.
+            if (!status.isEmpty()) {
+                Predicate matches = cb.equal(root.get("userStatus"), status);
+                predicates.add(INACTIVE_STATUS.equalsIgnoreCase(status)
+                        ? cb.or(matches, cb.isNull(root.get("userStatus")))
+                        : matches);
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+    }
+
+    // By full name when asked (case ignored), always with the user id last so
+    // pages don't overlap.
+    private static Sort userListSort(String sort) {
+
+        Sort byId = Sort.by(Sort.Direction.ASC, "userId");
+
+        if ("asc".equalsIgnoreCase(sort)) {
+            return Sort.by(Sort.Order.asc("fullName").ignoreCase()).and(byId);
+        }
+        if ("desc".equalsIgnoreCase(sort)) {
+            return Sort.by(Sort.Order.desc("fullName").ignoreCase()).and(byId);
+        }
+        return byId;
+    }
+
+    // The role name reduced to lower-case letters, so "SUPER ADMIN",
+    // "Super_Admin" and "superadmin" all read as "superadmin" (the same rule
+    // the user list screen used).
+    private static Expression<String> lettersOnly(CriteriaBuilder cb, Expression<String> value) {
+
+        return cb.function(
+                "regexp_replace",
+                String.class,
+                cb.lower(value),
+                cb.literal("[^a-z]"),
+                cb.literal(""),
+                cb.literal("g"));
+    }
+
+    private static boolean isSuperAdmin(PharmaRoles role) {
+        return role != null && isSuperAdminRoleName(role.getRoleName());
+    }
+
+    private static boolean isSuperAdminRoleName(String roleName) {
+        return roleName != null
+                && SUPER_ADMIN_LETTERS.equals(roleName.toLowerCase(Locale.ROOT).replaceAll("[^a-z]", ""));
+    }
+
+    private static String trimToEmpty(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<UserPharmacyNameDto> getUserNames(String currentUserId, List<String> pharmacyIds) {
 
         Long organizationId = getOrganizationIdOfUser(currentUserId);
@@ -965,6 +1152,12 @@ public class UserDetailsServiceImpl implements UserDetailsService {
 
     private Long getOrganizationIdOfUser(String userId) {
 
+        return getUserWithOrganization(userId).getOrganization().getOrganizationId();
+    }
+
+    // The user with their organization loaded; fails if they have none.
+    private UserDetails getUserWithOrganization(String userId) {
+
         UserDetails user = userDetailsRepository
                 .findByUserIdWithOrganization(userId)
                 .orElseThrow(() ->
@@ -974,7 +1167,7 @@ public class UserDetailsServiceImpl implements UserDetailsService {
             throw new RuntimeException("User is not associated with any organization");
         }
 
-        return user.getOrganization().getOrganizationId();
+        return user;
     }
 
 //    @Override

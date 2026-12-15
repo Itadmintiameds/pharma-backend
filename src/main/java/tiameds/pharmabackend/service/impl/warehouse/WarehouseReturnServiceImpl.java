@@ -1,11 +1,20 @@
 package tiameds.pharmabackend.service.impl.warehouse;
 
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import tiameds.pharmabackend.context.LocationContext;
 import tiameds.pharmabackend.context.LocationContextResolver;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.warehouse.WarehouseReturnDetailsDto;
 import tiameds.pharmabackend.dto.warehouse.WarehouseReturnDto;
 import tiameds.pharmabackend.entity.UserDetails;
@@ -27,6 +36,7 @@ import tiameds.pharmabackend.repository.product.ProductDetailsRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseDistributionDetailsRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseReturnRepository;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.service.impl.warehouse.stock.InventoryAdjusters;
 import tiameds.pharmabackend.service.warehouse.WarehouseReturnService;
 import tiameds.pharmabackend.service.warehouse.stock.InventoryAdjuster;
@@ -34,10 +44,12 @@ import tiameds.pharmabackend.service.warehouse.stock.StockAdjustment;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -307,34 +319,170 @@ public class WarehouseReturnServiceImpl implements WarehouseReturnService {
     }
 
     @Override
-    public List<WarehouseReturnDto> getAllWarehouseReturns(UserDetails user) {
+    public PageResponse<WarehouseReturnDto> getAllWarehouseReturns(
+            UserDetails user,
+            int page,
+            int size,
+            String search,
+            String stockReturnType,
+            String status,
+            LocalDate fromDate,
+            LocalDate toDate,
+            String fromPharmacyId) {
 
         UserDetails persistentUser = userDetailsRepository.findById(user.getUserId())
                 .orElseThrow(() -> new RuntimeException("User not found"));
 
         LocationContext location = locationContextResolver.resolve(persistentUser);
 
-        if (location.isWarehouse()) {
-            return warehouseReturnRepository.findByToWarehouseId(location.getLocationId())
-                    .stream()
-                    .map(this::mapToDtoWithWarehouseName)
-                    .collect(Collectors.toList());
+        // Only a warehouse receives from several pharmacies; a pharmacy's list
+        // is already its own returns.
+        String pharmacyFilter = location.isWarehouse() && fromPharmacyId != null
+                ? fromPharmacyId.trim()
+                : "";
+
+        if (!location.isWarehouse()) {
+            boolean valid = pharmacyDetailsRepository.existsUserPharmacy(
+                    location.getLocationId(),
+                    persistentUser.getUserId());
+
+            if (!valid) {
+                throw new RuntimeException("You are not authorized to use this pharmacy.");
+            }
         }
 
-        String pharmacyId = location.getLocationId();
+        // "All" (any case) or blank means no filter, like the screen's
+        // "All Types" / "All Status" choices.
+        String typeTerm = isAllOrBlank(stockReturnType) ? "" : FuzzySearch.normalize(stockReturnType);
+        StockReturnStatus statusFilter = isAllOrBlank(status) ? null : StockReturnStatus.fromValue(status);
 
-        boolean valid = pharmacyDetailsRepository.existsUserPharmacy(
-                pharmacyId,
-                persistentUser.getUserId());
+        Page<WarehouseReturn> idPage = warehouseReturnRepository.findAll(
+                warehouseReturnListSpec(
+                        location.isWarehouse() ? "toWarehouseId" : "fromPharmacyId",
+                        location.getLocationId(),
+                        FuzzySearch.normalize(search),
+                        typeTerm,
+                        statusFilter,
+                        fromDate,
+                        toDate,
+                        pharmacyFilter),
+                PageResponse.request(page, size, Sort.by(Sort.Direction.DESC, "warehouseReturnId")));
 
-        if (!valid) {
-            throw new RuntimeException("You are not authorized to use this pharmacy.");
+        List<Long> ids = idPage.getContent().stream()
+                .map(WarehouseReturn::getWarehouseReturnId)
+                .toList();
+
+        if (ids.isEmpty()) {
+            return PageResponse.of(idPage, List.of());
         }
 
-        return warehouseReturnRepository.findByFromPharmacyId(pharmacyId)
-                .stream()
-                .map(this::mapToDtoWithWarehouseName)
-                .collect(Collectors.toList());
+        // Second query: lines, products, batches for this page only, then put
+        // back in page order.
+        Map<Long, WarehouseReturn> withDetails = new HashMap<>();
+        for (WarehouseReturn wr : warehouseReturnRepository.findAllByIdInWithDetails(ids)) {
+            withDetails.put(wr.getWarehouseReturnId(), wr);
+        }
+
+        // Warehouse names for the page in one lookup instead of one per row.
+        Map<String, String> warehouseNames = new HashMap<>();
+        Set<String> warehouseIds = withDetails.values().stream()
+                .map(WarehouseReturn::getToWarehouseId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        warehouseRepository.findAllById(warehouseIds)
+                .forEach(w -> warehouseNames.put(w.getWarehouseId(), w.getWarehouseName()));
+
+        List<WarehouseReturnDto> content = ids.stream()
+                .map(withDetails::get)
+                .filter(Objects::nonNull)
+                .map(wr -> {
+                    WarehouseReturnDto dto = WarehouseReturnMapper.toDto(wr);
+                    if (dto.getToWarehouseId() != null) {
+                        dto.setToWarehouseName(warehouseNames.get(dto.getToWarehouseId()));
+                    }
+                    return dto;
+                })
+                .toList();
+
+        return PageResponse.of(idPage, content);
+    }
+
+    private static boolean isAllOrBlank(String value) {
+        if (value == null || value.isBlank()) {
+            return true;
+        }
+        String letters = FuzzySearch.normalize(value);
+        return letters.equals("all") || letters.equals("alltypes") || letters.equals("allstatus");
+    }
+
+    // Non-deleted returns of one location (locationColumn is fromPharmacyId or
+    // toWarehouseId), optionally narrowed by search, type, status, date and
+    // sending pharmacy (fromPharmacyId; empty = any).
+    // Selects returns only; lines are loaded afterwards for the page's IDs.
+    private static Specification<WarehouseReturn> warehouseReturnListSpec(
+            String locationColumn,
+            String locationId,
+            String term,
+            String typeTerm,
+            StockReturnStatus status,
+            LocalDate fromDate,
+            LocalDate toDate,
+            String fromPharmacyId) {
+
+        return (root, query, cb) -> {
+
+            List<Predicate> predicates = new ArrayList<>();
+
+            predicates.add(cb.equal(root.get(locationColumn), locationId));
+
+            if (!fromPharmacyId.isEmpty()) {
+                predicates.add(cb.equal(root.get("fromPharmacyId"), fromPharmacyId));
+            }
+            predicates.add(cb.or(
+                    cb.isNull(root.get("isDelete")),
+                    cb.isFalse(root.get("isDelete"))));
+
+            if (!term.isEmpty()) {
+                // Product / batch are on the lines, so an EXISTS subquery keeps
+                // a return with several matching lines to one row.
+                Subquery<Long> lineMatch = query.subquery(Long.class);
+                Root<WarehouseReturnDetails> d = lineMatch.from(WarehouseReturnDetails.class);
+                Join<?, ?> product = d.join("product", JoinType.LEFT);
+                Join<?, ?> batch = d.join("batch", JoinType.LEFT);
+                lineMatch.select(cb.literal(1L))
+                        .where(
+                                cb.equal(d.get("warehouseReturn"), root),
+                                FuzzySearch.anyContains(
+                                        cb,
+                                        term,
+                                        product.get("productName"),
+                                        batch.get("batchNumber")));
+
+                predicates.add(cb.or(
+                        FuzzySearch.anyContains(cb, term, root.get("stockReturnNo")),
+                        cb.exists(lineMatch)));
+            }
+
+            if (!typeTerm.isEmpty()) {
+                predicates.add(FuzzySearch.equalsNormalized(cb, typeTerm, root.get("stockReturnType")));
+            }
+
+            if (status != null) {
+                predicates.add(cb.equal(root.get("stockReturnStatus"), status));
+            }
+
+            if (fromDate != null) {
+                predicates.add(cb.greaterThanOrEqualTo(
+                        root.get("stockReturnDate"), fromDate.atStartOfDay()));
+            }
+
+            if (toDate != null) {
+                predicates.add(cb.lessThan(
+                        root.get("stockReturnDate"), toDate.plusDays(1).atStartOfDay()));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     @Override

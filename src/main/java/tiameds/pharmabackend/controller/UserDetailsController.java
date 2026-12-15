@@ -9,6 +9,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -29,9 +30,12 @@ import tiameds.pharmabackend.dto.CurrentUserPermissionsDto;
 import tiameds.pharmabackend.dto.FeaturePermissionsDto;
 import tiameds.pharmabackend.dto.UpdateUserRequestDto;
 import tiameds.pharmabackend.dto.UserDetailsDto;
+import tiameds.pharmabackend.dto.UserFilterOptionsDto;
 import tiameds.pharmabackend.dto.UserImageDto;
+import tiameds.pharmabackend.dto.UserListFilter;
 import tiameds.pharmabackend.dto.UserStatusDto;
 import tiameds.pharmabackend.dto.UserSummaryDto;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.PasswordService;
 import tiameds.pharmabackend.service.UserDetailsService;
@@ -107,6 +111,32 @@ public class UserDetailsController {
 
         return ResponseEntity.ok(
                 userDetailsService.getAllUsers(currentUser.getUserId()));
+    }
+
+    // One page of the user list, filtered and sorted on the server. page is
+    // zero-based; size is capped at PageResponse.MAX_SIZE. Filters: search,
+    // role, location, status, sort (see UserListFilter). /user/all stays as
+    // it is for the screens that need every user at once.
+    @PreAuthorize("@access.has('USER_MANAGEMENT/USER_MANAGEMENT/VIEW')")
+    @GetMapping("/page")
+    public ResponseEntity<PageResponse<UserSummaryDto>> getUserPage(
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @ModelAttribute UserListFilter filter) {
+
+        return ResponseEntity.ok(
+                userDetailsService.getUserPage(currentUser.getUserId(), page, size, filter));
+    }
+
+    // Choices for the role and location filters of /user/page.
+    @PreAuthorize("@access.has('USER_MANAGEMENT/USER_MANAGEMENT/VIEW')")
+    @GetMapping("/filter-options")
+    public ResponseEntity<UserFilterOptionsDto> getUserFilterOptions(
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        return ResponseEntity.ok(
+                userDetailsService.getUserFilterOptions(currentUser.getUserId()));
     }
 
     // User ids and names of the organization, with their pharmacy ids. Pass

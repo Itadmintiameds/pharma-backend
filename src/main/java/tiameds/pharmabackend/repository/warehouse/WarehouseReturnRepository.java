@@ -2,19 +2,25 @@ package tiameds.pharmabackend.repository.warehouse;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import tiameds.pharmabackend.entity.warehouse.WarehouseReturn;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 @Repository
-public interface WarehouseReturnRepository extends JpaRepository<WarehouseReturn, Long> {
+public interface WarehouseReturnRepository extends JpaRepository<WarehouseReturn, Long>,
+        JpaSpecificationExecutor<WarehouseReturn> {
 
-    // Lines, products, batches and their packaging are shown with every return,
-    // so they are fetched with it instead of one lazy load per row.
+    // The list is paged through JpaSpecificationExecutor (see
+    // WarehouseReturnServiceImpl.warehouseReturnListSpec), which selects only
+    // the returns of one page. Lines are a collection, so they cannot be
+    // fetch-joined into a paged query; this loads them for that page's IDs in
+    // one query: lines, products, batches and packaging, which every row shows.
     @Query("""
         SELECT DISTINCT wr
         FROM WarehouseReturn wr
@@ -23,25 +29,9 @@ public interface WarehouseReturnRepository extends JpaRepository<WarehouseReturn
         LEFT JOIN FETCH d.batch b
         LEFT JOIN FETCH b.packagingDetails pk
         LEFT JOIN FETCH pk.purchaseSmallestUnit
-        WHERE wr.fromPharmacyId = :pharmacyId
-          AND (wr.isDelete IS NULL OR wr.isDelete = false)
-        ORDER BY wr.warehouseReturnId DESC
+        WHERE wr.warehouseReturnId IN :ids
     """)
-    List<WarehouseReturn> findByFromPharmacyId(@Param("pharmacyId") String pharmacyId);
-
-    @Query("""
-        SELECT DISTINCT wr
-        FROM WarehouseReturn wr
-        LEFT JOIN FETCH wr.warehouseReturnDetails d
-        LEFT JOIN FETCH d.product
-        LEFT JOIN FETCH d.batch b
-        LEFT JOIN FETCH b.packagingDetails pk
-        LEFT JOIN FETCH pk.purchaseSmallestUnit
-        WHERE wr.toWarehouseId = :warehouseId
-          AND (wr.isDelete IS NULL OR wr.isDelete = false)
-        ORDER BY wr.warehouseReturnId DESC
-    """)
-    List<WarehouseReturn> findByToWarehouseId(@Param("warehouseId") String warehouseId);
+    List<WarehouseReturn> findAllByIdInWithDetails(@Param("ids") Collection<Long> ids);
 
     @Query("""
         SELECT wr

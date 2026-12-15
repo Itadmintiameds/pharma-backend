@@ -6,11 +6,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.purchase.StockAdjustmentDto;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.purchase.StockAdjustmentService;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/stock-adjustment")
@@ -39,17 +38,25 @@ public class StockAdjustmentController {
     }
 
 
+    // One page of the adjustments at the caller's current warehouse or pharmacy,
+    // newest first. page is zero-based; size is capped at PageResponse.MAX_SIZE.
+    // search matches the adjustment no., product name and batch no.
     @PreAuthorize("@access.has('STOCK_ADJUSTMENT/STOCK_ADJUSTMENT/VIEW')")
     @GetMapping("/allStockAdjustment")
     public ResponseEntity<?> getAllStockAdjustments(
-            @AuthenticationPrincipal CustomUserDetails currentUser) {
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String reason) {
 
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        List<StockAdjustmentDto> stockAdjustments =
-                stockAdjustmentService.getAllStockAdjustments(currentUser.getUser());
+        PageResponse<StockAdjustmentDto> stockAdjustments =
+                stockAdjustmentService.getAllStockAdjustments(
+                        currentUser.getUser(), page, size, search, reason);
 
         return ResponseEntity.ok(stockAdjustments);
     }

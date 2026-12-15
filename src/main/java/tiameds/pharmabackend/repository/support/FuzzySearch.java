@@ -59,6 +59,20 @@ public final class FuzzySearch {
     }
 
 
+    /**
+     * True when the column, reduced the same way, equals the normalized value.
+     * Used for free-text category columns, so "Damaged – Inter-Store Transfer"
+     * matches "damaged - inter store transfer" whatever the dash or spacing.
+     */
+    public static Predicate equalsNormalized(
+            CriteriaBuilder cb,
+            String normalizedValue,
+            Expression<String> column) {
+
+        return cb.equal(normalized(cb, column), normalizedValue);
+    }
+
+
     private static Expression<String> normalized(CriteriaBuilder cb, Expression<String> column) {
 
         return cb.function(

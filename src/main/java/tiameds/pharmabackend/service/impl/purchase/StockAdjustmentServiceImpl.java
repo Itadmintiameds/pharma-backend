@@ -1,11 +1,19 @@
 package tiameds.pharmabackend.service.impl.purchase;
 
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Path;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import tiameds.pharmabackend.context.LocationContext;
 import tiameds.pharmabackend.context.LocationContextResolver;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.purchase.StockAdjustmentDto;
 import tiameds.pharmabackend.dto.purchase.StockAdjustmentKpiResponse;
 import tiameds.pharmabackend.entity.UserDetails;
@@ -24,6 +32,7 @@ import tiameds.pharmabackend.repository.product.BatchDetailsRepository;
 import tiameds.pharmabackend.repository.product.ProductDetailsRepository;
 import tiameds.pharmabackend.repository.purchase.InventoryRepository;
 import tiameds.pharmabackend.repository.purchase.StockAdjustmentRepository;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.repository.warehouse.WarehouseInventoryRepository;
 import tiameds.pharmabackend.service.impl.warehouse.stock.InventoryAdjusters;
 import tiameds.pharmabackend.service.purchase.StockAdjustmentService;
@@ -31,8 +40,8 @@ import tiameds.pharmabackend.service.warehouse.stock.InventoryAdjuster;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -70,34 +79,78 @@ public class StockAdjustmentServiceImpl implements StockAdjustmentService {
     }
 
     @Override
-    public List<StockAdjustmentDto> getAllStockAdjustments(UserDetails user) {
+    public PageResponse<StockAdjustmentDto> getAllStockAdjustments(
+            UserDetails user, int page, int size, String search, String reason) {
 
         UserDetails persistentUser = userDetailsRepository.findById(user.getUserId())
                 .orElseThrow(() -> new RuntimeException("User not found"));
 
         LocationContext location = locationContextResolver.resolve(persistentUser);
 
-        if (location.isWarehouse()) {
-            return stockAdjustmentRepository.findByWarehouseId(location.getLocationId())
-                    .stream()
-                    .map(StockAdjustmentMapper::toDto)
-                    .collect(Collectors.toList());
+        if (!location.isWarehouse()) {
+            boolean valid = pharmacyDetailsRepository.existsUserPharmacy(
+                    location.getLocationId(),
+                    persistentUser.getUserId());
+
+            if (!valid) {
+                throw new RuntimeException("You are not authorized to use this pharmacy.");
+            }
         }
 
-        String pharmacyId = location.getLocationId();
+        Page<StockAdjustment> adjustments = stockAdjustmentRepository.findAll(
+                stockAdjustmentListSpec(
+                        location.isWarehouse() ? "warehouseId" : "pharmacyId",
+                        location.getLocationId(),
+                        FuzzySearch.normalize(search),
+                        reason == null ? "" : reason.trim()),
+                PageResponse.request(page, size, Sort.by(Sort.Direction.DESC, "stockAdjustmentId")));
 
-        boolean valid = pharmacyDetailsRepository.existsUserPharmacy(
-                pharmacyId,
-                persistentUser.getUserId());
+        return PageResponse.of(
+                adjustments,
+                adjustments.getContent().stream().map(StockAdjustmentMapper::toDto).toList());
+    }
 
-        if (!valid) {
-            throw new RuntimeException("You are not authorized to use this pharmacy.");
-        }
+    // Adjustments of one location (locationColumn is pharmacyId or warehouseId),
+    // optionally narrowed by the search term and the reason. Product and batch
+    // are shown on every row, so they are fetched with the adjustment (plain
+    // joins in the count query).
+    private static Specification<StockAdjustment> stockAdjustmentListSpec(
+            String locationColumn, String locationId, String term, String reason) {
 
-        return stockAdjustmentRepository.findByPharmacyId(pharmacyId)
-                .stream()
-                .map(StockAdjustmentMapper::toDto)
-                .collect(Collectors.toList());
+        return (root, query, cb) -> {
+
+            boolean countQuery = Long.class.equals(query.getResultType())
+                    || long.class.equals(query.getResultType());
+
+            Path<String> productName;
+            Path<String> batchNumber;
+
+            if (countQuery) {
+                productName = root.join("product", JoinType.LEFT).get("productName");
+                batchNumber = root.join("batch", JoinType.LEFT).get("batchNumber");
+            } else {
+                productName = ((Join<?, ?>) root.fetch("product", JoinType.LEFT)).get("productName");
+                batchNumber = ((Join<?, ?>) root.fetch("batch", JoinType.LEFT)).get("batchNumber");
+            }
+
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get(locationColumn), locationId));
+
+            if (!term.isEmpty()) {
+                predicates.add(FuzzySearch.anyContains(
+                        cb,
+                        term,
+                        root.get("stockAdjustmentNo"),
+                        productName,
+                        batchNumber));
+            }
+
+            if (!reason.isEmpty()) {
+                predicates.add(cb.equal(root.get("stockAdjustmentReason"), reason));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     @Override

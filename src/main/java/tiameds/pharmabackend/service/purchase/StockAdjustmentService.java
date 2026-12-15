@@ -1,10 +1,9 @@
 package tiameds.pharmabackend.service.purchase;
 
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.purchase.StockAdjustmentDto;
 import tiameds.pharmabackend.dto.purchase.StockAdjustmentKpiResponse;
 import tiameds.pharmabackend.entity.UserDetails;
-
-import java.util.List;
 
 public interface StockAdjustmentService {
 
@@ -12,8 +11,11 @@ public interface StockAdjustmentService {
     // location — warehouse or pharmacy — and records the adjustment.
     StockAdjustmentDto createStockAdjustment(StockAdjustmentDto stockAdjustmentDto, UserDetails user);
 
-    // Adjustments raised at the caller's current location, newest first.
-    List<StockAdjustmentDto> getAllStockAdjustments(UserDetails user);
+    // One page of the adjustments raised at the caller's current location,
+    // newest first. search matches the adjustment no., product name and batch
+    // no.; reason, when given, must match exactly.
+    PageResponse<StockAdjustmentDto> getAllStockAdjustments(
+            UserDetails user, int page, int size, String search, String reason);
 
     // Only an adjustment raised at the caller's current location is returned.
     StockAdjustmentDto getStockAdjustmentById(Long stockAdjustmentId, UserDetails user);

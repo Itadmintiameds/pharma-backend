@@ -1,6 +1,7 @@
 package tiameds.pharmabackend.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -10,7 +11,8 @@ import java.util.List;
 import java.util.Optional;
 
 @Repository
-public interface UserDetailsRepository extends JpaRepository<UserDetails, String> {
+public interface UserDetailsRepository extends JpaRepository<UserDetails, String>,
+        JpaSpecificationExecutor<UserDetails> {
 
     Optional<UserDetails> findByUserEmail(String email);
 
@@ -33,6 +35,36 @@ public interface UserDetailsRepository extends JpaRepository<UserDetails, String
             """)
     List<UserDetails> findAllByOrganizationIdWithPharmacies(
             @Param("organizationId") Long organizationId);
+
+    // The given users with their pharmacies and warehouses: the second step of
+    // the paged user list, after the page of ids has been picked (collections
+    // can't be fetch-joined into a paged query).
+    @Query("""
+            SELECT DISTINCT u
+            FROM UserDetails u
+            LEFT JOIN FETCH u.pharmacies
+            LEFT JOIN FETCH u.warehouses
+            WHERE u.userId IN :userIds
+            """)
+    List<UserDetails> findAllByUserIdInWithPharmacies(@Param("userIds") List<String> userIds);
+
+    // One row per role and pharmacy city in use by the organization's users;
+    // pharmacyCity is null for a user with no pharmacy. Feeds the role and
+    // location filters of the user list.
+    @Query("""
+            SELECT DISTINCT r.roleName AS roleName, p.pharmacyCity AS pharmacyCity
+            FROM UserDetails u
+            JOIN u.role r
+            LEFT JOIN u.pharmacies p
+            WHERE u.organization.organizationId = :organizationId
+            """)
+    List<UserRoleCityRow> findRoleCitiesByOrganizationId(
+            @Param("organizationId") Long organizationId);
+
+    interface UserRoleCityRow {
+        String getRoleName();
+        String getPharmacyCity();
+    }
 
 
     // One row per user and pharmacy; pharmacyId is null for a user with none.
