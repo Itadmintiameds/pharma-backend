@@ -1,5 +1,6 @@
 package tiameds.pharmabackend.service.warehouse;
 
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionDispatchRequest;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionReceiveRequest;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionDestinationKpiResponse;
@@ -12,6 +13,7 @@ import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionLineResponse;
 import tiameds.pharmabackend.dto.warehouse.DamagedStockResponse;
 import tiameds.pharmabackend.entity.UserDetails;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -58,11 +60,25 @@ public interface WarehouseDistributionService {
      */
     List<WarehouseDistributionSummaryResponse> getAll(UserDetails user);
 
-    /** Summary rows for distributions shipped FROM the acting user's warehouse (source). */
-    List<WarehouseDistributionSummaryResponse> getBySource(UserDetails user);
+    /**
+     * One page of summary rows for distributions shipped FROM the acting location
+     * (source), newest first. search matches allocation no. and the source /
+     * destination store name; status is the current (latest) status, as the enum
+     * constant or the screen label ("Ready to Dispatch", "Pending Receipt",
+     * "Completed", "Rejected"); "All" or blank = no filter. fromDate / toDate bound
+     * allocationDate, both days included.
+     */
+    PageResponse<WarehouseDistributionSummaryResponse> getBySource(
+            UserDetails user, int page, int size, String search, String status,
+            LocalDate fromDate, LocalDate toDate);
 
-    /** Summary rows for distributions shipped TO the acting user's warehouse (destination). */
-    List<WarehouseDistributionSummaryResponse> getByDestination(UserDetails user);
+    /**
+     * One page of summary rows for distributions shipped TO the acting location
+     * (destination), newest first. Same filters as {@link #getBySource}.
+     */
+    PageResponse<WarehouseDistributionSummaryResponse> getByDestination(
+            UserDetails user, int page, int size, String search, String status,
+            LocalDate fromDate, LocalDate toDate);
 
     /**
      * KPI figures for the destination screen, scoped to the acting location as the

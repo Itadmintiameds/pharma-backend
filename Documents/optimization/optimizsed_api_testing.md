@@ -1,6 +1,6 @@
 # Postman request guide: search and paginated endpoints
 
-These examples cover the paginated list endpoints (including the sales-return and product stock-summary filters), the stock-summary filter options, the pharmacy-scoped billing dashboard summary, the paged stock adjustment list, and the paged user list with its filter options. They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
+These examples cover the paginated list endpoints (including the sales-return and product stock-summary filters), the stock-summary filter options, the pharmacy-scoped billing dashboard summary, the paged stock adjustment list, the paged user list with its filter options, the paged warehouse return list, and the paged inter-store transfer and stock receipt lists. They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
 
 ## Postman environment
 
@@ -510,6 +510,75 @@ Use these exact strings for `role` and `location` in request 9.
 
 This used to return a bare JSON array of every return. It is now a page envelope, newest first; each row's shape is unchanged.
 
+## 12. Inter-store transfer list (distributions sent from this store)
+
+- Method: `GET`
+- URL: `{{baseUrl}}/warehouse/distribution/warehouse/source`
+- Permission: authenticated user needs `INTER_STORE_TRANSFER/INTER_STORE_TRANSFER/VIEW`.
+- Query params (all optional):
+
+  | Key | Example | Meaning |
+  | --- | --- | --- |
+  | `page` | `0` | First page |
+  | `size` | `20` | Page size (maximum 100) |
+  | `search` | `ALC-2026` | Allocation (transfer) number, or the source / destination store name |
+  | `status` | `Pending Receipt` | Current status: `Ready to Dispatch`, `Pending Receipt`, `Completed`, `Rejected` (or `DISTRIBUTION_CREATED`, `PRODUCTS_DISPATCHED`, `STOCK_RECEIVED`, `STOCK_REJECTED`). `All` = no filter |
+  | `fromDate` | `2026-12-01` | Allocated on or after this day |
+  | `toDate` | `2026-12-15` | Allocated on or before this day (whole day included) |
+
+- Postman URL examples:
+  - `{{baseUrl}}/warehouse/distribution/warehouse/source?page=0&size=20`
+  - `{{baseUrl}}/warehouse/distribution/warehouse/source?status=DISTRIBUTION_CREATED`
+  - `{{baseUrl}}/warehouse/distribution/warehouse/source?status=Completed&fromDate=2026-12-01&toDate=2026-12-15`
+  - `{{baseUrl}}/warehouse/distribution/warehouse/source?search=ALC-2026-0001&status=All`
+- Headers: common JWT plus `X-Warehouse-Id` (distributions shipped from this warehouse) or `X-Pharmacy-Id` (transfers shipped from this pharmacy).
+- Example `200 OK` response:
+
+```json
+{
+  "content": [
+    {
+      "warehouseDistributionId": 41,
+      "allocationNo": "ALC-2026-00041",
+      "direction": "OUTGOING",
+      "fromType": "WAREHOUSE",
+      "fromId": "{{warehouseId}}",
+      "fromStore": "Central Warehouse",
+      "toType": "PHARMACY",
+      "toId": "{{pharmacyId}}",
+      "toStore": "City Pharmacy",
+      "productsCount": 3,
+      "totalIssueQuantity": 120,
+      "totalDispatchedQuantity": 0,
+      "totalReceivedQuantity": 0,
+      "currentStatus": "DISTRIBUTION_CREATED",
+      "allocationDate": "2026-12-16T10:20:00"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+This used to return a bare JSON array of every distribution sent from the location. It is now a page envelope, newest first; each row's shape is unchanged. `/warehouse/distribution/warehouse/source/kpi` is unchanged and still counts the whole location.
+
+## 13. Stock receipt list (distributions sent to this store)
+
+- Method: `GET`
+- URL: `{{baseUrl}}/warehouse/distribution/warehouse/destination`
+- Permission: authenticated user needs `WAREHOUSE_RECEIPT/WAREHOUSE_RECEIPT/VIEW`.
+- Query params: the same as request 12 (`page`, `size`, `search`, `status`, `fromDate`, `toDate`), all optional and with the same meanings. Here `search` usually targets the sending store's name.
+- Postman URL examples:
+  - `{{baseUrl}}/warehouse/distribution/warehouse/destination?page=0&size=20`
+  - `{{baseUrl}}/warehouse/distribution/warehouse/destination?status=Pending%20Receipt`
+  - `{{baseUrl}}/warehouse/distribution/warehouse/destination?search=central&status=Completed&fromDate=2026-12-01&toDate=2026-12-15`
+- Headers: common JWT plus `X-Pharmacy-Id` (distributions shipped to this pharmacy) or `X-Warehouse-Id` (shipped to this warehouse).
+- Response: the same page envelope and row shape as request 12, with `toType` / `toId` being the caller's location.
+
+This used to return a bare JSON array of every distribution sent to the location. It is now a page envelope, newest first; each row's shape is unchanged. `/warehouse/distribution/warehouse/destination/kpi` is unchanged and still counts the whole location.
+
 ## Suggested manual checks
 
-For each list URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. For the exact bill lookup, try an existing bill number in the selected pharmacy, an unknown number, and a number belonging to another pharmacy; only the first should return a bill. For the dashboard summary, compare today's totals and the payment/customer-type breakdowns with the selected pharmacy's bills, confirm exactly 30 date points are returned, and verify dates with no bills have zero values. For the sales return list, check a date range that includes a return made late on `toDate` (it should be included), each `customerType` against the bill's type, and an invalid value such as `customerType=FOO` or `fromDate=11-12-2026` (expect `400`). For the product stock summary, check each `status` value against the rows' `overallStatus` and stock, confirm `count`/`totalPages` shrink with filters and that a later page of a filtered result has no repeats, confirm `categoryId` and `manufacturer` values from `/stock-summary/filter-options` return only matching products, and repeat one filtered request with `X-Warehouse-Id`. For the stock adjustment list, confirm the response is now an envelope, that newest adjustments come first, that `reason` with different casing returns nothing, and that a pharmacy the user isn't assigned to is refused. For the warehouse return list, check each `stockReturnType` (also with a hyphen instead of the en dash, and in lower case) and each `status`. Check that `All` returns the same as omitting the param, that `status=FOO` returns `400`, and that a return dated late on `toDate` is included. Search by a product name that appears on two lines of one return; the return should be listed once. Repeat with `X-Warehouse-Id` to see the returns sent to that warehouse. For the user list, compare `totalElements` (no filters) with the length of `/user/all`. Then check, with a non–Super Admin caller and again with a Super Admin caller, that Super Admins and their role are hidden or shown in both `/user/page` and `/user/filter-options`. Also confirm that a user at two pharmacies in the same city appears once under that `location`, that `status=Inactive` includes users with no status, and that paging with `sort=asc` has no repeats across pages. Also check `size=500` on a list endpoint to confirm the effective response size is capped at 100. For billing list and sales-return routes, verify that the user has the required permission; the dashboard summary has no method-level permission check. Without a valid JWT expect an authentication error.
+For each list URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. For the exact bill lookup, try an existing bill number in the selected pharmacy, an unknown number, and a number belonging to another pharmacy; only the first should return a bill. For the dashboard summary, compare today's totals and the payment/customer-type breakdowns with the selected pharmacy's bills, confirm exactly 30 date points are returned, and verify dates with no bills have zero values. For the sales return list, check a date range that includes a return made late on `toDate` (it should be included), each `customerType` against the bill's type, and an invalid value such as `customerType=FOO` or `fromDate=11-12-2026` (expect `400`). For the product stock summary, check each `status` value against the rows' `overallStatus` and stock, confirm `count`/`totalPages` shrink with filters and that a later page of a filtered result has no repeats, confirm `categoryId` and `manufacturer` values from `/stock-summary/filter-options` return only matching products, and repeat one filtered request with `X-Warehouse-Id`. For the stock adjustment list, confirm the response is now an envelope, that newest adjustments come first, that `reason` with different casing returns nothing, and that a pharmacy the user isn't assigned to is refused. For the warehouse return list, check each `stockReturnType` (also with a hyphen instead of the en dash, and in lower case) and each `status`. Check that `All` returns the same as omitting the param, that `status=FOO` returns `400`, and that a return dated late on `toDate` is included. Search by a product name that appears on two lines of one return; the return should be listed once. Repeat with `X-Warehouse-Id` to see the returns sent to that warehouse. For the inter-store transfer list, check that each `status` value matches the row's `currentStatus` (a dispatched-then-received transfer should appear only under `Completed`), and that the counts for `Ready to Dispatch`, `Pending Receipt` and `Completed` equal the `/source/kpi` figures when no other filter is set. Check that `status=FOO` returns `400`, and that searching by part of a destination pharmacy's name finds its transfers. For the stock receipt list, confirm that `status=Pending%20Receipt` with no other filter returns `totalElements` equal to `pendingReceipts` from `/destination/kpi`. Also confirm that a transfer appears in the sender's request 12 and in the receiver's request 13, and in no other store's list. For the user list, compare `totalElements` (no filters) with the length of `/user/all`. Then check, with a non–Super Admin caller and again with a Super Admin caller, that Super Admins and their role are hidden or shown in both `/user/page` and `/user/filter-options`. Also confirm that a user at two pharmacies in the same city appears once under that `location`, that `status=Inactive` includes users with no status, and that paging with `sort=asc` has no repeats across pages. Also check `size=500` on a list endpoint to confirm the effective response size is capped at 100. For billing list and sales-return routes, verify that the user has the required permission; the dashboard summary has no method-level permission check. Without a valid JWT expect an authentication error.

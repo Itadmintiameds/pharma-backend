@@ -1,12 +1,21 @@
 package tiameds.pharmabackend.service.impl.warehouse;
 
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Path;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tiameds.pharmabackend.context.LocationContext;
 import tiameds.pharmabackend.context.LocationContextResolver;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.warehouse.*;
 import tiameds.pharmabackend.entity.PharmacyDetails;
 import tiameds.pharmabackend.entity.PharmacyOrganization;
@@ -30,6 +39,7 @@ import tiameds.pharmabackend.repository.warehouse.WarehouseDistributionDetailsRe
 import tiameds.pharmabackend.repository.warehouse.WarehouseDistributionRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseDistributionStatusRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseRepository;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.service.PharmacyOrganizationService;
 import tiameds.pharmabackend.service.impl.warehouse.stock.InventoryAdjusters;
 import tiameds.pharmabackend.service.warehouse.WarehouseDistributionService;
@@ -38,6 +48,7 @@ import tiameds.pharmabackend.service.warehouse.stock.StockAdjustment;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -363,28 +374,164 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
 
     @Override
     @Transactional(readOnly = true)
-    public List<WarehouseDistributionSummaryResponse> getBySource(UserDetails user) {
+    public PageResponse<WarehouseDistributionSummaryResponse> getBySource(
+            UserDetails user, int page, int size, String search, String status,
+            LocalDate fromDate, LocalDate toDate) {
         // The acting location may be a warehouse OR a pharmacy, so use the resolved
         // location type rather than assuming WAREHOUSE.
         LocationContext ctx = locationContextResolver.resolve(user);
-        // Only distributions shipped FROM this location (it is the source).
-        return toSummaries(
-                distributionRepository.findBySourceTypeAndSourceId(
-                        ctx.getType(), ctx.getLocationId(), byAllocationDateDesc()),
-                ctx.getLocationId());
+
+        // Only distributions shipped FROM this location (it is the source), one page
+        // at a time. The id tiebreaker keeps paging stable when two allocations share
+        // a timestamp.
+        return distributionPage(ctx, "sourceType", "sourceId",
+                page, size, search, status, fromDate, toDate);
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<WarehouseDistributionSummaryResponse> getByDestination(UserDetails user) {
+    public PageResponse<WarehouseDistributionSummaryResponse> getByDestination(
+            UserDetails user, int page, int size, String search, String status,
+            LocalDate fromDate, LocalDate toDate) {
         // The acting location may be a warehouse OR a pharmacy, so use the resolved
         // location type rather than assuming WAREHOUSE.
         LocationContext ctx = locationContextResolver.resolve(user);
+
         // Only distributions shipped TO this location (it is the destination).
-        return toSummaries(
-                distributionRepository.findByDestinationTypeAndDestinationId(
-                        ctx.getType(), ctx.getLocationId(), byAllocationDateDesc()),
-                ctx.getLocationId());
+        return distributionPage(ctx, "destinationType", "destinationId",
+                page, size, search, status, fromDate, toDate);
+    }
+
+    // One page of distributions where the acting location is the end named by
+    // typeField / idField (source or destination), newest first. The id tiebreaker
+    // keeps paging stable when two allocations share a timestamp.
+    private PageResponse<WarehouseDistributionSummaryResponse> distributionPage(
+            LocationContext ctx, String typeField, String idField,
+            int page, int size, String search, String status,
+            LocalDate fromDate, LocalDate toDate) {
+
+        Page<WarehouseDistribution> distPage = distributionRepository.findAll(
+                distributionListSpec(
+                        typeField,
+                        idField,
+                        ctx.getType(),
+                        ctx.getLocationId(),
+                        FuzzySearch.normalize(search),
+                        parseStatusFilter(status),
+                        fromDate,
+                        toDate),
+                PageResponse.request(page, size, Sort.by(
+                        Sort.Order.desc("allocationDate"),
+                        Sort.Order.desc("warehouseDistributionId"))));
+
+        // Totals, latest status and store names are fetched in bulk for this page only.
+        return PageResponse.of(distPage, toSummaries(distPage.getContent(), ctx.getLocationId()));
+    }
+
+    /**
+     * "All" / blank -> no filter. Otherwise the enum constant or the screen label,
+     * ignoring case, spaces and punctuation: "Ready to Dispatch" = DISTRIBUTION_CREATED,
+     * "Pending Receipt" = PRODUCTS_DISPATCHED, "Completed" = STOCK_RECEIVED,
+     * "Rejected" = STOCK_REJECTED.
+     */
+    private static DistributionStatus parseStatusFilter(String status) {
+        String key = FuzzySearch.normalize(status);
+        if (key.isEmpty() || key.equals("all") || key.equals("allstatus")) {
+            return null;
+        }
+        return switch (key) {
+            case "distributioncreated", "readytodispatch" -> DistributionStatus.DISTRIBUTION_CREATED;
+            case "productsdispatched", "pendingreceipt" -> DistributionStatus.PRODUCTS_DISPATCHED;
+            case "stockreceived", "completed", "complete" -> DistributionStatus.STOCK_RECEIVED;
+            case "stockrejected", "rejected" -> DistributionStatus.STOCK_REJECTED;
+            default -> throw new IllegalArgumentException("Unknown distribution status: " + status);
+        };
+    }
+
+    // Distributions with one location at the given end (typeField / idField =
+    // sourceType / sourceId or destinationType / destinationId, so the matching
+    // idx_wd_source / idx_wd_destination index is used), optionally narrowed by
+    // search (allocation no. or either store's name), current status and
+    // allocation date.
+    private static Specification<WarehouseDistribution> distributionListSpec(
+            String typeField,
+            String idField,
+            LocationType locationType,
+            String locationId,
+            String term,
+            DistributionStatus status,
+            LocalDate fromDate,
+            LocalDate toDate) {
+
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+
+            predicates.add(cb.equal(root.get(typeField), locationType));
+            predicates.add(cb.equal(root.get(idField), locationId));
+
+            if (!term.isEmpty()) {
+                // Store names live on the warehouse / pharmacy tables, so they are
+                // matched with EXISTS subqueries rather than joins.
+                predicates.add(cb.or(
+                        FuzzySearch.anyContains(cb, term, root.get("allocationNo")),
+                        storeNameMatches(root.get("sourceType"), root.get("sourceId"), term, query, cb),
+                        storeNameMatches(root.get("destinationType"), root.get("destinationId"), term, query, cb)));
+            }
+
+            if (status != null) {
+                // Current status = the status row with the highest id for this
+                // distribution (same rule as findLatestStatuses and the KPI counts).
+                Subquery<Long> latestId = query.subquery(Long.class);
+                Root<WarehouseDistributionStatus> s2 = latestId.from(WarehouseDistributionStatus.class);
+                latestId.select(cb.max(s2.get("warehouseDistributionStatusId")))
+                        .where(cb.equal(s2.get("warehouseDistribution"), root));
+
+                Subquery<Long> latestMatches = query.subquery(Long.class);
+                Root<WarehouseDistributionStatus> s = latestMatches.from(WarehouseDistributionStatus.class);
+                latestMatches.select(cb.literal(1L))
+                        .where(
+                                cb.equal(s.get("warehouseDistribution"), root),
+                                cb.equal(s.get("warehouseDistributionStatus"), status),
+                                cb.equal(s.get("warehouseDistributionStatusId"), latestId));
+
+                predicates.add(cb.exists(latestMatches));
+            }
+
+            if (fromDate != null) {
+                predicates.add(cb.greaterThanOrEqualTo(
+                        root.get("allocationDate"), fromDate.atStartOfDay()));
+            }
+
+            if (toDate != null) {
+                predicates.add(cb.lessThan(
+                        root.get("allocationDate"), toDate.plusDays(1).atStartOfDay()));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+    }
+
+    // True when the store at (type, id) — a warehouse or a pharmacy — has a name
+    // containing the normalized term.
+    private static Predicate storeNameMatches(
+            Path<LocationType> type, Path<String> id, String term,
+            CriteriaQuery<?> query, CriteriaBuilder cb) {
+
+        Subquery<Long> warehouseMatch = query.subquery(Long.class);
+        Root<Warehouse> w = warehouseMatch.from(Warehouse.class);
+        warehouseMatch.select(cb.literal(1L)).where(
+                cb.equal(w.get("warehouseId"), id),
+                FuzzySearch.anyContains(cb, term, w.get("warehouseName")));
+
+        Subquery<Long> pharmacyMatch = query.subquery(Long.class);
+        Root<PharmacyDetails> p = pharmacyMatch.from(PharmacyDetails.class);
+        pharmacyMatch.select(cb.literal(1L)).where(
+                cb.equal(p.get("pharmacyId"), id),
+                FuzzySearch.anyContains(cb, term, p.get("pharmacyName")));
+
+        return cb.or(
+                cb.and(cb.equal(type, LocationType.WAREHOUSE), cb.exists(warehouseMatch)),
+                cb.and(cb.equal(type, LocationType.PHARMACY), cb.exists(pharmacyMatch)));
     }
 
     @Override

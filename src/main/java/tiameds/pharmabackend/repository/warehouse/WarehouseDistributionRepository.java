@@ -3,6 +3,7 @@ package tiameds.pharmabackend.repository.warehouse;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -12,7 +13,8 @@ import tiameds.pharmabackend.enums.LocationType;
 import java.util.List;
 
 @Repository
-public interface WarehouseDistributionRepository extends JpaRepository<WarehouseDistribution, Long> {
+public interface WarehouseDistributionRepository extends JpaRepository<WarehouseDistribution, Long>,
+        JpaSpecificationExecutor<WarehouseDistribution> {
 
     // Distributions this warehouse is involved in, for the list screen: OUTGOING
     // (requested by it) plus INCOMING (it is the destination warehouse). Both sides
@@ -32,13 +34,10 @@ public interface WarehouseDistributionRepository extends JpaRepository<Warehouse
     // idx_wd_requested_by.
     long countByAllocationRequestedBy(String allocationRequestedBy);
 
-    // Distributions shipped FROM a store (source side) — index-backed by idx_wd_source.
-    List<WarehouseDistribution> findBySourceTypeAndSourceId(
-            LocationType sourceType, String sourceId, Sort sort);
-
-    // Distributions shipped TO a store (destination side) — index-backed by idx_wd_destination.
-    List<WarehouseDistribution> findByDestinationTypeAndDestinationId(
-            LocationType destinationType, String destinationId, Sort sort);
+    // Distributions shipped FROM / TO a store are now listed one page at a time
+    // through JpaSpecificationExecutor (WarehouseDistributionServiceImpl#getBySource /
+    // #getByDestination), still keyed on source_type + source_id / destination_type +
+    // destination_id so idx_wd_source / idx_wd_destination are used.
 
     // Latest allocation number for a given prefix (e.g. "ALC-2026-") within an
     // organization, highest first. Allocation numbers run as one yearly sequence

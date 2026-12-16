@@ -1,6 +1,7 @@
 package tiameds.pharmabackend.controller.warehouse;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -13,6 +14,7 @@ import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionResponse;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.warehouse.WarehouseDistributionService;
 
+import java.time.LocalDate;
 import java.util.Map;
 
 @RestController
@@ -107,30 +109,60 @@ public class WarehouseDistributionController {
         return ResponseEntity.ok(distributionService.getAll(currentUser.getUser()));
     }
 
-    // Distributions shipped FROM this warehouse (it is the source)
+    // One page of distributions shipped FROM this warehouse / pharmacy (it is the
+    // source), newest first. page is zero-based; size is capped at
+    // PageResponse.MAX_SIZE. search matches allocation no. and the source /
+    // destination store name, ignoring case, spaces and punctuation. status is the
+    // current status: the constant (DISTRIBUTION_CREATED / PRODUCTS_DISPATCHED /
+    // STOCK_RECEIVED / STOCK_REJECTED) or the screen label (Ready to Dispatch /
+    // Pending Receipt / Completed / Rejected); "All" or blank = no filter.
+    // fromDate / toDate (yyyy-MM-dd) bound allocationDate, both days included.
     @PreAuthorize("@access.has('INTER_STORE_TRANSFER/INTER_STORE_TRANSFER/VIEW')")
     @GetMapping("/warehouse/source")
     public ResponseEntity<?> getBySource(
-            @AuthenticationPrincipal CustomUserDetails currentUser) {
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate) {
 
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        return ResponseEntity.ok(distributionService.getBySource(currentUser.getUser()));
+        return ResponseEntity.ok(distributionService.getBySource(
+                currentUser.getUser(), page, size, search, status, fromDate, toDate));
     }
 
-    // Distributions shipped TO this warehouse (it is the destination)
+    // One page of distributions shipped TO this warehouse / pharmacy (it is the
+    // destination), newest first. Same params as /warehouse/source: page
+    // (zero-based), size (capped at PageResponse.MAX_SIZE), search (allocation no.,
+    // source / destination store name), status (current status, constant or screen
+    // label; "All" or blank = no filter), fromDate / toDate (yyyy-MM-dd, both days
+    // included, on allocationDate).
     @PreAuthorize("@access.has('WAREHOUSE_RECEIPT/WAREHOUSE_RECEIPT/VIEW')")
     @GetMapping("/warehouse/destination")
     public ResponseEntity<?> getByDestination(
-            @AuthenticationPrincipal CustomUserDetails currentUser) {
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate) {
 
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        return ResponseEntity.ok(distributionService.getByDestination(currentUser.getUser()));
+        return ResponseEntity.ok(distributionService.getByDestination(
+                currentUser.getUser(), page, size, search, status, fromDate, toDate));
     }
 
     // KPI cards for the destination screen: pending receipts (PRODUCTS_DISPATCHED),
