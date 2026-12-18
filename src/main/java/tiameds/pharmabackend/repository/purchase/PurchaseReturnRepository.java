@@ -2,16 +2,32 @@ package tiameds.pharmabackend.repository.purchase;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import tiameds.pharmabackend.entity.purchase.PurchaseReturn;
 import tiameds.pharmabackend.enums.PurchaseReturnStatus;
 
+import java.util.Collection;
 import java.util.List;
 
 @Repository
-public interface PurchaseReturnRepository extends JpaRepository <PurchaseReturn, Long> {
+public interface PurchaseReturnRepository extends JpaRepository <PurchaseReturn, Long>,
+        JpaSpecificationExecutor<PurchaseReturn> {
+
+    // Second step of the paged list (/purchase-return/page): lines, with their
+    // product and batch, for one page's returns. A collection can't be
+    // fetch-joined into the paged query itself without paging in memory.
+    @Query("""
+        SELECT DISTINCT pr
+        FROM PurchaseReturn pr
+        LEFT JOIN FETCH pr.purchaseReturnDetails d
+        LEFT JOIN FETCH d.product
+        LEFT JOIN FETCH d.batch
+        WHERE pr.purchaseReturnId IN :ids
+    """)
+    List<PurchaseReturn> findAllByIdInWithDetails(@Param("ids") Collection<Long> ids);
 
     // Supplier and invoice are shown on every row of the return list, so they
     // are fetched with the return instead of one lazy load per row.

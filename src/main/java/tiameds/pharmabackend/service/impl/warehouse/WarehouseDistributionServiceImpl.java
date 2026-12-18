@@ -49,6 +49,7 @@ import tiameds.pharmabackend.service.warehouse.stock.StockAdjustment;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -362,14 +363,95 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
 
     @Override
     @Transactional(readOnly = true)
-    public List<WarehouseDistributionSummaryResponse> getAll(UserDetails user) {
+    public PageResponse<WarehouseDistributionSummaryResponse> getAll(
+            UserDetails user, int page, int size, WarehouseDistributionListFilter filter) {
         String warehouseId = actingWarehouseId(user);
+        WarehouseDistributionListFilter f =
+                filter != null ? filter : new WarehouseDistributionListFilter();
+
         // Outgoing (requested by this warehouse) + incoming (this warehouse is the
-        // destination).
-        return toSummaries(
-                distributionRepository.findForWarehouse(
-                        warehouseId, LocationType.WAREHOUSE, byAllocationDateDesc()),
-                warehouseId);
+        // destination) — the same scope as before, one page at a time.
+        return distributionPage(
+                forWarehouseScope(warehouseId),
+                warehouseId,
+                page, size, f.getSearch(), f.getStatus(), f.getFromDate(), f.getToDate(),
+                blankToNull(f.getSourceId()), blankToNull(f.getDestinationId()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public WarehouseDistributionFilterOptionsDto getListFilterOptions(UserDetails user) {
+        String warehouseId = actingWarehouseId(user);
+
+        List<Object[]> sources = distributionRepository.findSourceStoresForWarehouse(
+                warehouseId, LocationType.WAREHOUSE);
+        List<Object[]> destinations = distributionRepository.findDestinationStoresForWarehouse(
+                warehouseId, LocationType.WAREHOUSE);
+
+        // Every referenced store's name, in one warehouse and one pharmacy lookup.
+        Set<String> warehouseIds = new HashSet<>();
+        Set<String> pharmacyIds = new HashSet<>();
+        for (Object[] row : sources) {
+            collectStoreId((LocationType) row[0], (String) row[1], warehouseIds, pharmacyIds);
+        }
+        for (Object[] row : destinations) {
+            collectStoreId((LocationType) row[0], (String) row[1], warehouseIds, pharmacyIds);
+        }
+        Map<String, String> warehouseNames = warehouseRepository.findAllById(warehouseIds).stream()
+                .collect(Collectors.toMap(Warehouse::getWarehouseId, Warehouse::getWarehouseName));
+        Map<String, String> pharmacyNames = pharmacyRepository.findAllById(pharmacyIds).stream()
+                .collect(Collectors.toMap(PharmacyDetails::getPharmacyId, PharmacyDetails::getPharmacyName));
+
+        return new WarehouseDistributionFilterOptionsDto(
+                toStoreOptions(sources, warehouseNames, pharmacyNames),
+                toStoreOptions(destinations, warehouseNames, pharmacyNames));
+    }
+
+    // [type, id] rows -> store options sorted by name (id when the name is
+    // missing), case-insensitive. Rows without an id are skipped.
+    private List<WarehouseDistributionFilterOptionsDto.StoreOption> toStoreOptions(
+            List<Object[]> rows, Map<String, String> warehouseNames, Map<String, String> pharmacyNames) {
+        return rows.stream()
+                .filter(row -> row[1] != null)
+                .map(row -> {
+                    LocationType type = (LocationType) row[0];
+                    String id = (String) row[1];
+                    return new WarehouseDistributionFilterOptionsDto.StoreOption(
+                            type, id, storeName(type, id, warehouseNames, pharmacyNames));
+                })
+                .sorted(Comparator.comparing(
+                        (WarehouseDistributionFilterOptionsDto.StoreOption o) ->
+                                o.name() != null ? o.name() : o.id(),
+                        String.CASE_INSENSITIVE_ORDER))
+                .toList();
+    }
+
+    // Distributions the warehouse is involved in: requested by it (OUTGOING) or
+    // shipped to it as a warehouse (INCOMING). Same rule as the old findForWarehouse.
+    private static Specification<WarehouseDistribution> forWarehouseScope(String warehouseId) {
+        return (root, query, cb) -> cb.or(
+                cb.equal(root.get("allocationRequestedBy"), warehouseId),
+                cb.and(
+                        cb.equal(root.get("destinationType"), LocationType.WAREHOUSE),
+                        cb.equal(root.get("destinationId"), warehouseId)));
+    }
+
+    // Distributions with the location at the end named by typeField / idField
+    // (sourceType / sourceId or destinationType / destinationId).
+    private static Specification<WarehouseDistribution> locationEndScope(
+            String typeField, String idField, LocationType type, String locationId) {
+        return (root, query, cb) -> cb.and(
+                cb.equal(root.get(typeField), type),
+                cb.equal(root.get(idField), locationId));
+    }
+
+    // Trimmed value, or null when missing, blank or "All".
+    private static String blankToNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String key = FuzzySearch.normalize(value);
+        return key.equals("all") || key.equals("allstores") ? null : value.trim();
     }
 
     @Override
@@ -384,8 +466,10 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
         // Only distributions shipped FROM this location (it is the source), one page
         // at a time. The id tiebreaker keeps paging stable when two allocations share
         // a timestamp.
-        return distributionPage(ctx, "sourceType", "sourceId",
-                page, size, search, status, fromDate, toDate);
+        return distributionPage(
+                locationEndScope("sourceType", "sourceId", ctx.getType(), ctx.getLocationId()),
+                ctx.getLocationId(),
+                page, size, search, status, fromDate, toDate, null, null);
     }
 
     @Override
@@ -398,34 +482,37 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
         LocationContext ctx = locationContextResolver.resolve(user);
 
         // Only distributions shipped TO this location (it is the destination).
-        return distributionPage(ctx, "destinationType", "destinationId",
-                page, size, search, status, fromDate, toDate);
+        return distributionPage(
+                locationEndScope("destinationType", "destinationId", ctx.getType(), ctx.getLocationId()),
+                ctx.getLocationId(),
+                page, size, search, status, fromDate, toDate, null, null);
     }
 
-    // One page of distributions where the acting location is the end named by
-    // typeField / idField (source or destination), newest first. The id tiebreaker
-    // keeps paging stable when two allocations share a timestamp.
+    // One page of the distributions matched by scope (one end of the acting
+    // location, or the warehouse list's outgoing + incoming rule), newest first.
+    // locationId decides each row's INCOMING / OUTGOING direction. The id
+    // tiebreaker keeps paging stable when two allocations share a timestamp.
     private PageResponse<WarehouseDistributionSummaryResponse> distributionPage(
-            LocationContext ctx, String typeField, String idField,
+            Specification<WarehouseDistribution> scope, String locationId,
             int page, int size, String search, String status,
-            LocalDate fromDate, LocalDate toDate) {
+            LocalDate fromDate, LocalDate toDate,
+            String sourceId, String destinationId) {
 
         Page<WarehouseDistribution> distPage = distributionRepository.findAll(
                 distributionListSpec(
-                        typeField,
-                        idField,
-                        ctx.getType(),
-                        ctx.getLocationId(),
+                        scope,
                         FuzzySearch.normalize(search),
                         parseStatusFilter(status),
                         fromDate,
-                        toDate),
+                        toDate,
+                        sourceId,
+                        destinationId),
                 PageResponse.request(page, size, Sort.by(
                         Sort.Order.desc("allocationDate"),
                         Sort.Order.desc("warehouseDistributionId"))));
 
         // Totals, latest status and store names are fetched in bulk for this page only.
-        return PageResponse.of(distPage, toSummaries(distPage.getContent(), ctx.getLocationId()));
+        return PageResponse.of(distPage, toSummaries(distPage.getContent(), locationId));
     }
 
     /**
@@ -448,26 +535,33 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
         };
     }
 
-    // Distributions with one location at the given end (typeField / idField =
-    // sourceType / sourceId or destinationType / destinationId, so the matching
-    // idx_wd_source / idx_wd_destination index is used), optionally narrowed by
-    // search (allocation no. or either store's name), current status and
-    // allocation date.
+    // Distributions matched by scope (locationEndScope keys on source_type +
+    // source_id or destination_type + destination_id, so idx_wd_source /
+    // idx_wd_destination is used; forWarehouseScope uses idx_wd_requested_by /
+    // idx_wd_destination), optionally narrowed by search (allocation no. or either
+    // store's name), current status, allocation date and exact source /
+    // destination store id.
     private static Specification<WarehouseDistribution> distributionListSpec(
-            String typeField,
-            String idField,
-            LocationType locationType,
-            String locationId,
+            Specification<WarehouseDistribution> scope,
             String term,
             DistributionStatus status,
             LocalDate fromDate,
-            LocalDate toDate) {
+            LocalDate toDate,
+            String sourceId,
+            String destinationId) {
 
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
 
-            predicates.add(cb.equal(root.get(typeField), locationType));
-            predicates.add(cb.equal(root.get(idField), locationId));
+            predicates.add(scope.toPredicate(root, query, cb));
+
+            if (sourceId != null) {
+                predicates.add(cb.equal(root.get("sourceId"), sourceId));
+            }
+
+            if (destinationId != null) {
+                predicates.add(cb.equal(root.get("destinationId"), destinationId));
+            }
 
             if (!term.isEmpty()) {
                 // Store names live on the warehouse / pharmacy tables, so they are
@@ -731,10 +825,6 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
     // allocationRequestedBy at create time — so list screens never load the whole table.
     private String actingWarehouseId(UserDetails user) {
         return locationContextResolver.resolve(user).getLocationId();
-    }
-
-    private Sort byAllocationDateDesc() {
-        return Sort.by(Sort.Direction.DESC, "allocationDate");
     }
 
     // ---- helpers -------------------------------------------------------------

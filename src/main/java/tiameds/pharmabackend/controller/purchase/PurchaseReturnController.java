@@ -6,8 +6,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.purchase.PurchaseReturnCancelRequest;
 import tiameds.pharmabackend.dto.purchase.PurchaseReturnDto;
+import tiameds.pharmabackend.dto.purchase.PurchaseReturnListFilter;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.purchase.PurchaseReturnService;
 
@@ -49,6 +51,33 @@ public class PurchaseReturnController {
 
         List<PurchaseReturnDto> purchaseReturns =
                 purchaseReturnService.getAllPurchaseReturns(currentUser.getUser());
+
+        return ResponseEntity.ok(purchaseReturns);
+    }
+
+
+    // One page of the purchase return list screen, newest first. page is
+    // zero-based; size is capped at PageResponse.MAX_SIZE. Filters (all
+    // optional) are bound into PurchaseReturnListFilter: search (return no.,
+    // invoice no., supplier name), supplierId, state (supplier state), status
+    // (Draft / Confirmed / Cancelled), fromDate / toDate (yyyy-MM-dd on the
+    // return date, both days included). /allPurchaseReturn is unchanged: the
+    // add / edit / view return screens still need every return to work out
+    // what is already returned on a purchase.
+    @PreAuthorize("@access.has('PURCHASE_RETURN/PURCHASE_RETURN/VIEW')")
+    @GetMapping("/page")
+    public ResponseEntity<?> getPurchaseReturnPage(
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @ModelAttribute PurchaseReturnListFilter filter) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        PageResponse<PurchaseReturnDto> purchaseReturns =
+                purchaseReturnService.getPurchaseReturnPage(currentUser.getUser(), page, size, filter);
 
         return ResponseEntity.ok(purchaseReturns);
     }

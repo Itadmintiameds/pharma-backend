@@ -1,7 +1,6 @@
 package tiameds.pharmabackend.repository.warehouse;
 
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
@@ -16,19 +15,32 @@ import java.util.List;
 public interface WarehouseDistributionRepository extends JpaRepository<WarehouseDistribution, Long>,
         JpaSpecificationExecutor<WarehouseDistribution> {
 
-    // Distributions this warehouse is involved in, for the list screen: OUTGOING
-    // (requested by it) plus INCOMING (it is the destination warehouse). Both sides
-    // hit an index (idx_wd_requested_by / idx_wd_destination), so the list never
-    // scans the whole table.
+    // The list screen (/warehouse/list) is now paged through JpaSpecificationExecutor
+    // (WarehouseDistributionServiceImpl#getAll), with the same scope as the old
+    // findForWarehouse: OUTGOING (requested by this warehouse) plus INCOMING (it is
+    // the destination warehouse), still served by idx_wd_requested_by /
+    // idx_wd_destination.
+
+    // Filter options for /warehouse/list: distinct [sourceType, sourceId] over the
+    // same scope as the list.
     @Query("""
-        SELECT d FROM WarehouseDistribution d
+        SELECT DISTINCT d.sourceType, d.sourceId FROM WarehouseDistribution d
         WHERE d.allocationRequestedBy = :warehouseId
            OR (d.destinationType = :warehouseType AND d.destinationId = :warehouseId)
     """)
-    List<WarehouseDistribution> findForWarehouse(
+    List<Object[]> findSourceStoresForWarehouse(
             @Param("warehouseId") String warehouseId,
-            @Param("warehouseType") LocationType warehouseType,
-            Sort sort);
+            @Param("warehouseType") LocationType warehouseType);
+
+    // Same, distinct [destinationType, destinationId].
+    @Query("""
+        SELECT DISTINCT d.destinationType, d.destinationId FROM WarehouseDistribution d
+        WHERE d.allocationRequestedBy = :warehouseId
+           OR (d.destinationType = :warehouseType AND d.destinationId = :warehouseId)
+    """)
+    List<Object[]> findDestinationStoresForWarehouse(
+            @Param("warehouseId") String warehouseId,
+            @Param("warehouseType") LocationType warehouseType);
 
     // KPI: all-time count of distributions requested by a warehouse — index-backed by
     // idx_wd_requested_by.

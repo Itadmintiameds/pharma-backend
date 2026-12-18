@@ -11,6 +11,7 @@
 - Follow-up (uncommitted, 15 December 2026): warehouse (stock) return list `GET /warehouse-return/getAll` paginated with search, stock return type, status, date-range and sending-pharmacy (`fromPharmacyId`, warehouse callers) filters.
 - Follow-up (uncommitted, 16 December 2026): inter-store transfer list `GET /warehouse/distribution/warehouse/source` and stock receipt list `GET /warehouse/distribution/warehouse/destination` paginated with search, current-status and date-range filters.
 - Follow-up (uncommitted, 16 December 2026): new paged, filtered supplier list `GET /supplier/page` with `GET /supplier/filter-options`, and new paged, filtered supplier payment list `GET /supplier-payments/page` with `GET /supplier-payments/filter-options`. `/supplier/allSupplier` and `/supplier-payments/allSupplierPayments` are unchanged.
+- Follow-up (uncommitted, 18 December 2026): new paged, filtered purchase return list `GET /purchase-return/page` (`/purchase-return/allPurchaseReturn` is unchanged); transfer explorer list `GET /warehouse/distribution/warehouse/list` paginated with search, status, date-range and source / destination store filters, plus new `GET /warehouse/distribution/warehouse/list/filter-options`.
 
 ## Endpoints changed
 
@@ -139,7 +140,7 @@ Ordering: `allocationDate` descending (newest first), as before, with `warehouse
 
 **Store-name search.** Store names live on `Warehouse` / `PharmacyDetails`, not on the distribution, so the search uses `EXISTS` subqueries keyed on the row's type and id (`storeNameMatches`) instead of joins.
 
-The summary mapping (`toSummaries`) is unchanged: line totals, latest status and store names are still fetched in one bulk query each, now for the page's distributions only. The unpaged finder `findBySourceTypeAndSourceId` was removed (no other callers). `/warehouse/list` is unchanged.
+The summary mapping (`toSummaries`) is unchanged: line totals, latest status and store names are still fetched in one bulk query each, now for the page's distributions only. The unpaged finder `findBySourceTypeAndSourceId` was removed (no other callers). `/warehouse/list` was paged later; see "Transfer explorer list" below.
 
 ### Stock receipt list (distributions sent to this store)
 
@@ -147,7 +148,62 @@ The summary mapping (`toSummaries`) is unchanged: line totals, latest status and
 
 Scope is unchanged: distributions whose `destinationType` / `destinationId` is the acting warehouse or pharmacy, served by the `idx_wd_destination` index. Each row keeps the same shape. The `WAREHOUSE_RECEIPT/WAREHOUSE_RECEIPT/VIEW` permission still applies. `/warehouse/destination/kpi` is unchanged.
 
-Both lists share one implementation: `distributionPage` builds the page with `distributionListSpec`, which takes the end to scope on (`sourceType` / `sourceId` or `destinationType` / `destinationId`) as parameters. The unpaged finder `findByDestinationTypeAndDestinationId` was removed (no other callers).
+Both lists share one implementation: `distributionPage` builds the page with `distributionListSpec`, which takes the scope as a `Specification` parameter (`locationEndScope("sourceType", "sourceId", …)` or `locationEndScope("destinationType", "destinationId", …)`). The unpaged finder `findByDestinationTypeAndDestinationId` was removed (no other callers).
+
+### Transfer explorer list (distributions this warehouse requested or receives)
+
+`GET /warehouse/distribution/warehouse/list` previously returned every distribution the acting warehouse is involved in as a bare JSON array of `WarehouseDistributionSummaryResponse`, and the Transfer Explorer screen filtered and paged it in the browser. It now returns `PageResponse<WarehouseDistributionSummaryResponse>` and binds its filters to `WarehouseDistributionListFilter` (`@ModelAttribute`):
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `page` | `0` | Zero-based page |
+| `size` | `20` | Page size, capped at 100 |
+| `search` | none | Allocation (transfer) number, or the name of the source or destination store (fuzzy). Same as `/warehouse/source` |
+| `status` | none | Current status, constant or screen label, exactly as for `/warehouse/source`. `All` / blank = no filter; unknown = `400` |
+| `fromDate` | none | `yyyy-MM-dd`; `allocationDate >= fromDate 00:00` |
+| `toDate` | none | `yyyy-MM-dd`; `allocationDate < toDate+1 00:00`, so the whole end day is included |
+| `sourceId` | none | Source store ID (warehouse or pharmacy), exact, as listed by `/warehouse/list/filter-options`. `All` / blank = no filter |
+| `destinationId` | none | Destination store ID, exact, same rules as `sourceId` |
+
+Scope is unchanged: distributions whose `allocationRequestedBy` is the acting warehouse (OUTGOING), plus distributions whose `destinationType` / `destinationId` is that warehouse (INCOMING). This is the rule the removed `findForWarehouse` query used. It is now `forWarehouseScope`, still served by `idx_wd_requested_by` / `idx_wd_destination`. Each row keeps the same shape, including `direction`. Ordering is `allocationDate` descending, as before, with `warehouseDistributionId` descending added as a tie-breaker so pages never overlap. The `WAREHOUSE_DISTRIBUTION/WAREHOUSE_DISTRIBUTION/VIEW` permission still applies. `/warehouse/requested-by/kpi` is unchanged and still counts the whole location, not the filtered list.
+
+It runs through the same `distributionPage` / `distributionListSpec` as `/warehouse/source` and `/warehouse/destination`, with `forWarehouseScope` as the scope and the two store IDs as extra exact predicates (the source and destination lists pass `null` for both). The screen used to match stores by display name; the server matches by ID, so two stores with the same name are no longer merged.
+
+### Transfer explorer filter options
+
+`GET /warehouse/distribution/warehouse/list/filter-options` returns the store dropdowns for `/warehouse/list`. The screen used to build them from the full list it had downloaded, which it no longer has once the list is paged.
+
+```json
+{
+  "sourceStores": [ { "type": "WAREHOUSE", "id": "WH0001", "name": "Central Warehouse" } ],
+  "destinationStores": [ { "type": "PHARMACY", "id": "SUDOC0001", "name": "City Pharmacy" } ]
+}
+```
+
+Two `SELECT DISTINCT type, id` queries over the list's scope (`findSourceStoresForWarehouse` / `findDestinationStoresForWarehouse`). Names come from one warehouse lookup and one pharmacy lookup. Options are sorted by name (ID when the store no longer exists, in which case `name` is `null`), case-insensitively. Same permission as `/warehouse/list`. Returned directly, not wrapped in `message` / `data`.
+
+### Purchase return list (paged)
+
+`GET /purchase-return/page` is a new, server-side paged and filtered version of the purchase return list screen. `GET /purchase-return/allPurchaseReturn` is untouched. The Add, Edit, Edit Draft and View Purchase Return screens still need every return, because they add up what has already been returned on each purchase line (`buildReturnedByPurchase` / `buildReturnedAmountByPurchase` on the client). Paging that endpoint would under-count returned quantities.
+
+The filters are bound to `PurchaseReturnListFilter` (`@ModelAttribute`):
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `page` | `0` | Zero-based page |
+| `size` | `20` | Page size, capped at 100 |
+| `search` | none | Return number, invoice number, supplier name (fuzzy). The same three fields the screen searched |
+| `supplierId` | none | Supplier ID of the return's purchase, exact |
+| `state` | none | The supplier's state, exact against the trimmed stored value (as `/supplier/filter-options` lists it). `All` / `All States` / blank = no filter |
+| `status` | none | `Draft`, `Confirmed`, `Cancelled` (case-insensitive) or the constant names. `Confirmed` also matches rows with no status, which the screen shows as Confirmed. `All` / `All Status` / blank = no filter; unknown = `400` |
+| `fromDate` | none | `yyyy-MM-dd`; `purchaseReturnDate >= fromDate 00:00` |
+| `toDate` | none | `yyyy-MM-dd`; `purchaseReturnDate < toDate+1 00:00`, so the whole end day is included |
+
+As on the screen, a return with no `purchaseReturnDate` is not removed by the date range.
+
+The response is `PageResponse<PurchaseReturnDto>`. Each row has the same shape as `/allPurchaseReturn`, including `purchaseReturnDetails`, `itemCount` and the outstanding figures from `PurchaseOutstandingCalculator.applyToReturns`, now computed for the page's purchases only. Deleted drafts (`isDraftDeleted = true`) are excluded on the server; the client used to drop them after download. Ordering is `purchaseReturnId` descending (newest first), the same as the unpaged list. Scope and access are the same as `/allPurchaseReturn`: the current warehouse's returns, or the current pharmacy's if the caller is assigned to it. Requires `PURCHASE_RETURN/PURCHASE_RETURN/VIEW`.
+
+**Two-step load.** Purchase and supplier are fetch-joined in the page query (one of each per return, so paging stays in the database) and plain-joined in the count query. Lines are a collection, so `findAllByIdInWithDetails` then loads the page's lines, products and batches in one query. Before, each row loaded its own lines lazily. The rows are mapped in page order.
 
 ### Supplier list (paged)
 
@@ -241,6 +297,8 @@ Each filtered list in this follow-up comes with two small new DTOs:
 | `/user/page` | `UserListFilter` | `UserFilterOptionsDto` |
 | `/supplier/page` | `SupplierListFilter` | `SupplierFilterOptionsDto` |
 | `/supplier-payments/page` | `SupplierPaymentListFilter` | `SupplierPaymentFilterOptionsDto` |
+| `/warehouse/distribution/warehouse/list` | `WarehouseDistributionListFilter` | `WarehouseDistributionFilterOptionsDto` |
+| `/purchase-return/page` | `PurchaseReturnListFilter` | none (the screen's supplier and state dropdowns already come from `/supplier/allSupplier`) |
 
 **Filter class.** A list with five or more optional query params would otherwise need that many `@RequestParam` arguments on the controller method, repeated through the service interface and implementation. Binding them into one class with `@ModelAttribute` keeps the signatures short (`page, size, filter`). New filters can be added without touching every layer. Each field can also be documented in one place. Spring fills it from query params of the same name, so the URL format is unchanged: `?role=ADMIN&status=Active`. The product filter also has a method, `needsComputedFilter()`, that decides which execution path to use. Stock adjustment and sales return have only one or three extra params, so they keep plain `@RequestParam`s.
 
@@ -288,6 +346,9 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `WarehouseDistributionController.getBySource` / `getByDestination`: accept `page`, `size`, `search`, `status`, `fromDate`, `toDate` (ISO dates); return `PageResponse<WarehouseDistributionSummaryResponse>` instead of a list.
 - `SupplierMasterController.getSupplierPage` / `getSupplierFilterOptions` (new): `GET /supplier/page` (binds `SupplierListFilter` via `@ModelAttribute`) and `GET /supplier/filter-options`.
 - `SupplierPaymentController.getPaymentPage` / `getPaymentFilterOptions` (new): `GET /supplier-payments/page` (binds `SupplierPaymentListFilter`) and `GET /supplier-payments/filter-options`.
+- `WarehouseDistributionController.getAll`: accepts `page`, `size` and binds `WarehouseDistributionListFilter` via `@ModelAttribute`; returns `PageResponse<WarehouseDistributionSummaryResponse>` instead of a list.
+- `WarehouseDistributionController.getListFilterOptions` (new): `GET /warehouse/distribution/warehouse/list/filter-options`.
+- `PurchaseReturnController.getPurchaseReturnPage` (new): `GET /purchase-return/page`, binds `PurchaseReturnListFilter` via `@ModelAttribute`. `getAllPurchaseReturns` is unchanged.
 - `UserDetailsController.getUserPage` (new): `GET /user/page`, binds `UserListFilter` via `@ModelAttribute`.
 - `UserDetailsController.getUserFilterOptions` (new): `GET /user/filter-options`.
 
@@ -308,6 +369,9 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `WarehouseDistributionService.getBySource` / `getByDestination` and their `WarehouseDistributionServiceImpl` implementations: now take `page, size, search, status, fromDate, toDate` and return `PageResponse<WarehouseDistributionSummaryResponse>`. Both call the new private `distributionPage`, which runs `distributionListSpec` (scope on the given end, search over allocation no. and store names, latest-status `EXISTS`, date range on `allocationDate`). Other new private helpers: `storeNameMatches` (warehouse / pharmacy name `EXISTS` subqueries) and `parseStatusFilter` (constant or screen label; `All` / blank = no filter; unknown = `IllegalArgumentException`, `400`).
 - `SupplierMasterService.getSupplierPage` / `getSupplierFilterOptions` and their `SupplierMasterServiceImpl` implementations (new). Private helpers: `supplierListSpec` (location scope, search, status, trimmed state), `parseStatusFilter` (`Active` = not `INACTIVE`), `isAll`, `resolveListLocation` (the same pharmacy-assignment check as `getAllSuppliers`).
 - `SupplierPaymentService.getPaymentPage` / `getPaymentFilterOptions` and their `SupplierPaymentServiceImpl` implementations (new). Private helpers: `paymentListSpec` (purchase location scope, search over payment / invoice / GRN number and supplier name, payment-date range, supplier, payment mode; fetch versus join for the count query), `toListItem` (copies the `SupplierPaymentDto` fields and adds the purchase fields and `totalPaidBefore`), `isAll`.
+- `WarehouseDistributionService.getAll` / `WarehouseDistributionServiceImpl.getAll`: now take `page, size, WarehouseDistributionListFilter` and return `PageResponse<WarehouseDistributionSummaryResponse>`. They call `distributionPage` with the new private `forWarehouseScope`. `distributionPage` / `distributionListSpec` now take the scope as a `Specification` plus optional exact `sourceId` / `destinationId`; the new private `locationEndScope` gives `getBySource` / `getByDestination` the same scope as before. Other new private helpers: `blankToNull`, `toStoreOptions`. The unused `byAllocationDateDesc` was removed.
+- `WarehouseDistributionService.getListFilterOptions` / `WarehouseDistributionServiceImpl.getListFilterOptions` (new): distinct source and destination stores of the list's scope, names resolved in bulk.
+- `PurchaseReturnService.getPurchaseReturnPage` / `PurchaseReturnServiceImpl.getPurchaseReturnPage` (new): same access check as `getAllPurchaseReturns`, paged query via `purchaseReturnListSpec` (location scope, deleted drafts excluded, search, supplier, supplier state, status with null-as-Confirmed, return-date range with undated rows kept; fetch versus join for the count query), second query for the page's lines, then `applyToReturns` on the page. Private helpers: `parseStatusFilter`, `isAll`. `getAllPurchaseReturns` is unchanged.
 - `UserDetailsService.getUserPage` / `UserDetailsServiceImpl.getUserPage` (new): paged query via `userListSpec`, then a second query to load pharmacies and warehouses for the page's user IDs.
 - `UserDetailsService.getUserFilterOptions` / `UserDetailsServiceImpl.getUserFilterOptions` (new): distinct roles and pharmacy cities, Super Admin rows skipped for non–Super Admin callers.
 - `UserDetailsServiceImpl` private helpers (new): `userListSpec` (org scope, Super Admin exclusion, search, role, `EXISTS` city subquery, status with null-as-Inactive), `userListSort`, `lettersOnly` (SQL `regexp_replace` for role-name comparison), `isSuperAdmin` / `isSuperAdminRoleName`, `trimToEmpty`. `getOrganizationIdOfUser` now delegates to the new `getUserWithOrganization`.
@@ -321,7 +385,8 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `SalesReturnRepository.findAllByBilling_BillingIdInOrderBySalesReturnIdAsc`: supports the current bill page's return-document enrichment; the old pharmacy-wide list finder was removed.
 - `PageResponse` and `FuzzySearch`: new shared DTO/helper classes described above. `FuzzySearch.equalsNormalized` (new) compares a column with a value after the same letters-and-digits reduction, used for the free-text `stockReturnType`.
 - `WarehouseReturnRepository`: now extends `JpaSpecificationExecutor`; the unpaged `findByFromPharmacyId` / `findByToWarehouseId` were replaced by `findAllByIdInWithDetails(ids)`, which fetch-joins lines, products, batches and packaging for one page's IDs.
-- `WarehouseDistributionRepository`: now extends `JpaSpecificationExecutor`; the unpaged `findBySourceTypeAndSourceId` and `findByDestinationTypeAndDestinationId` were removed (no other callers).
+- `WarehouseDistributionRepository`: now extends `JpaSpecificationExecutor`; the unpaged `findBySourceTypeAndSourceId`, `findByDestinationTypeAndDestinationId` and `findForWarehouse` were removed (no other callers). New `findSourceStoresForWarehouse` / `findDestinationStoresForWarehouse` (`[type, id]` rows for the filter options).
+- `PurchaseReturnRepository`: now extends `JpaSpecificationExecutor`; new `findAllByIdInWithDetails(ids)`, which fetch-joins lines, products and batches for one page's IDs. `findByPharmacyId` / `findByWarehouseId` are unchanged (still used by `/allPurchaseReturn`).
 - `StockAdjustmentRepository`: now extends `JpaSpecificationExecutor`; the unpaged `findByPharmacyId` / `findByWarehouseId` fetch queries were removed (no other callers).
 - `SupplierMasterRepository`: now extends `JpaSpecificationExecutor`; new `findDistinctStatesByPharmacyId` / `findDistinctStatesByWarehouseId`. Existing finders are unchanged (still used by `/allSupplier` and the duplicate check).
 - `SupplierPaymentRepository`: now extends `JpaSpecificationExecutor`; new `findPaymentAmountsByPurchaseIds` (`[purchaseId, supplierPaymentId, paymentAmount]` for one page's purchases) and `findPaidSuppliersByPharmacyId` / `findPaidSuppliersByWarehouseId` (`[supplierId, supplierName]`). Existing finders are unchanged.
@@ -337,6 +402,9 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `dto/supplier/SupplierFilterOptionsDto`: record of `states` for `/supplier/filter-options`.
 - `dto/supplier/SupplierPaymentListFilter`: Lombok `@Data` query-param holder for `/supplier-payments/page` (`search`, `fromDate`, `toDate` with `@DateTimeFormat(iso = DATE)`, `supplierId`, `paymentMode`).
 - `dto/supplier/SupplierPaymentFilterOptionsDto`: record of `suppliers` (`SupplierOption(supplierId, supplierName)`).
+- `dto/warehouse/WarehouseDistributionListFilter`: Lombok `@Data` query-param holder for `/warehouse/distribution/warehouse/list` (`search`, `status`, `fromDate`, `toDate` with `@DateTimeFormat(iso = DATE)`, `sourceId`, `destinationId`).
+- `dto/warehouse/WarehouseDistributionFilterOptionsDto`: record of `sourceStores` and `destinationStores` (`StoreOption(type, id, name)`).
+- `dto/purchase/PurchaseReturnListFilter`: Lombok `@Data` query-param holder for `/purchase-return/page` (`search`, `supplierId`, `state`, `status`, `fromDate`, `toDate`).
 - `dto/supplier/SupplierPaymentListItemDto`: one `/supplier-payments/page` row; extends `SupplierPaymentDto` with the purchase fields and `totalPaidBefore` described above.
 
 See "Why the new filter and options DTOs were added" above for the reasoning.
@@ -351,6 +419,8 @@ See "Why the new filter and options DTOs were added" above for the reasoning.
 - The inter-store transfer and stock receipt searches match store names through two `EXISTS` subqueries per end (warehouse and pharmacy), each running `regexp_replace` on the name. Cheap while the store tables are small; the allocation-number match has the same no-plain-index limitation as the other fuzzy searches.
 - The supplier payment search reaches the purchase and supplier tables through joins, and runs `regexp_replace` on four columns per row; like the other fuzzy searches it can't use a plain index.
 - Supplier `status=Active` includes `BLOCKED` suppliers, because the list screen shows anything not `INACTIVE` as Active. Send `Blocked` to see only blocked suppliers.
+- The purchase return search runs `regexp_replace` on return number, invoice number and supplier name per row, so, like the other fuzzy searches, it can't use a plain index. The `state` filter is an exact match on the trimmed value, case-sensitive.
+- `/purchase-return/allPurchaseReturn` still returns every return with its lines, because the add / edit / view return screens total returned quantities on the client. Moving that total to the server (a "returned so far per purchase line" endpoint) would let those screens stop downloading the whole list.
 - `role`, `location`, `status` (user list) and `reason` (stock adjustment) are exact, case-sensitive matches. Clients should send the values exactly as `/user/filter-options` or the stored data spell them (for example `Active`, not `active`).
 
 ## Imports and dependencies
@@ -374,4 +444,6 @@ PostgreSQL's built-in `regexp_replace` function is invoked through the JPA Crite
 - **Breaking:** `GET /warehouse/distribution/warehouse/source` and `GET /warehouse/distribution/warehouse/destination` now return a page envelope instead of a bare array, and only the first 20 rows by default. Clients must read `content` and page with `page` / `size`.
 - `GET /supplier/allSupplier` and `GET /supplier-payments/allSupplierPayments` are unchanged; the supplier and supplier payment list screens now use `/supplier/page` and `/supplier-payments/page` with their `filter-options`.
 - `GET /user/all` is unchanged; move the user management screen to `/user/page` + `/user/filter-options` to get server-side paging.
+- **Breaking:** `GET /warehouse/distribution/warehouse/list` now returns a page envelope instead of a bare array, and only the first 20 rows by default. The Transfer Explorer must read `content`, page with `page` / `size`, send its filters as query params, and take the store dropdowns from `/warehouse/list/filter-options` (filtering by store `id`, not name).
+- `GET /purchase-return/allPurchaseReturn` is unchanged. Move only the purchase return list screen to `/purchase-return/page`; keep the add / edit / view return screens on `/allPurchaseReturn`.
   

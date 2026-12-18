@@ -4,6 +4,8 @@ import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionDispatchRequest;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionReceiveRequest;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionDestinationKpiResponse;
+import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionFilterOptionsDto;
+import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionListFilter;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionRequest;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionRequestedByKpiResponse;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionResponse;
@@ -53,12 +55,22 @@ public interface WarehouseDistributionService {
     WarehouseDistributionResponse getById(Long distributionId);
 
     /**
-     * List the distributions the acting user's warehouse is involved in — outgoing
-     * (allocationRequestedBy) plus incoming (it is the destination) — as compact
-     * summary rows (both ends resolved to their store name, product/quantity totals
-     * and latest status), newest first.
+     * One page of the distributions the acting user's warehouse is involved in —
+     * outgoing (allocationRequestedBy) plus incoming (it is the destination) — as
+     * compact summary rows (both ends resolved to their store name, product/quantity
+     * totals and latest status), newest first. search matches allocation no. and the
+     * source / destination store name; status is the current status (constant or
+     * screen label; "All" or blank = no filter); fromDate / toDate bound
+     * allocationDate, both days included; sourceId / destinationId are exact store ids.
      */
-    List<WarehouseDistributionSummaryResponse> getAll(UserDetails user);
+    PageResponse<WarehouseDistributionSummaryResponse> getAll(
+            UserDetails user, int page, int size, WarehouseDistributionListFilter filter);
+
+    /**
+     * Source and destination store choices for {@link #getAll}'s filters: every store
+     * that appears at either end of the acting warehouse's list, with its name.
+     */
+    WarehouseDistributionFilterOptionsDto getListFilterOptions(UserDetails user);
 
     /**
      * One page of summary rows for distributions shipped FROM the acting location

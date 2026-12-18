@@ -8,6 +8,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionDispatchRequest;
+import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionListFilter;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionReceiveRequest;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionRequest;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionResponse;
@@ -96,17 +97,41 @@ public class WarehouseDistributionController {
         return ResponseEntity.ok(distributionService.getById(distributionId));
     }
 
-    // List this warehouse's distributions (incoming + outgoing) as summary rows
+    // One page of this warehouse's distributions (incoming + outgoing) as summary
+    // rows, newest first. page is zero-based; size is capped at
+    // PageResponse.MAX_SIZE. Filters (all optional) are bound into
+    // WarehouseDistributionListFilter: search (allocation no., source /
+    // destination store name), status (constant or screen label; "All" or blank =
+    // no filter), fromDate / toDate (yyyy-MM-dd on allocationDate, both days
+    // included), sourceId / destinationId (exact store id, as
+    // /warehouse/list/filter-options lists them).
     @PreAuthorize("@access.has('WAREHOUSE_DISTRIBUTION/WAREHOUSE_DISTRIBUTION/VIEW')")
     @GetMapping("/warehouse/list")
     public ResponseEntity<?> getAll(
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @ModelAttribute WarehouseDistributionListFilter filter) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        return ResponseEntity.ok(distributionService.getAll(currentUser.getUser(), page, size, filter));
+    }
+
+    // Source / destination store dropdowns for /warehouse/list: every store at
+    // either end of this warehouse's transfer list, with its name.
+    @PreAuthorize("@access.has('WAREHOUSE_DISTRIBUTION/WAREHOUSE_DISTRIBUTION/VIEW')")
+    @GetMapping("/warehouse/list/filter-options")
+    public ResponseEntity<?> getListFilterOptions(
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        return ResponseEntity.ok(distributionService.getAll(currentUser.getUser()));
+        return ResponseEntity.ok(distributionService.getListFilterOptions(currentUser.getUser()));
     }
 
     // One page of distributions shipped FROM this warehouse / pharmacy (it is the

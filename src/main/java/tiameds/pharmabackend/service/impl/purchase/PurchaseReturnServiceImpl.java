@@ -1,12 +1,20 @@
 package tiameds.pharmabackend.service.impl.purchase;
 
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import tiameds.pharmabackend.context.LocationContext;
 import tiameds.pharmabackend.context.LocationContextResolver;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.purchase.PurchaseReturnDto;
+import tiameds.pharmabackend.dto.purchase.PurchaseReturnListFilter;
 import tiameds.pharmabackend.entity.UserDetails;
 import tiameds.pharmabackend.entity.product.BatchDetails;
 import tiameds.pharmabackend.entity.product.PackagingDetails;
@@ -28,6 +36,7 @@ import tiameds.pharmabackend.repository.product.ProductDetailsRepository;
 import tiameds.pharmabackend.repository.purchase.PurchaseRepository;
 import tiameds.pharmabackend.repository.purchase.PurchaseReturnDetailsRepository;
 import tiameds.pharmabackend.repository.purchase.PurchaseReturnRepository;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.service.impl.warehouse.stock.InventoryAdjusters;
 import tiameds.pharmabackend.service.purchase.PurchaseReturnService;
 import tiameds.pharmabackend.service.warehouse.stock.InventoryAdjuster;
@@ -216,6 +225,174 @@ public class PurchaseReturnServiceImpl implements PurchaseReturnService {
         purchaseOutstandingCalculator.applyToReturns(returns);
 
         return returns;
+    }
+
+    @Override
+    public PageResponse<PurchaseReturnDto> getPurchaseReturnPage(
+            UserDetails user, int page, int size, PurchaseReturnListFilter filter) {
+
+        UserDetails persistentUser = userDetailsRepository.findById(user.getUserId())
+                .orElseThrow(() -> new RuntimeException("User not found"));
+
+        LocationContext location = locationContextResolver.resolve(persistentUser);
+
+        // Same access rule as getAllPurchaseReturns: a pharmacy caller must be
+        // assigned to the pharmacy; a warehouse caller sees its warehouse's returns.
+        if (!location.isWarehouse()) {
+            boolean valid = pharmacyDetailsRepository.existsUserPharmacy(
+                    location.getLocationId(),
+                    persistentUser.getUserId());
+
+            if (!valid) {
+                throw new RuntimeException("You are not authorized to use this pharmacy.");
+            }
+        }
+
+        PurchaseReturnListFilter f = filter != null ? filter : new PurchaseReturnListFilter();
+
+        // Newest first, the order the unpaged list comes back in.
+        Page<PurchaseReturn> returnPage = purchaseReturnRepository.findAll(
+                purchaseReturnListSpec(
+                        location.isWarehouse() ? "warehouseId" : "pharmacyId",
+                        location.getLocationId(),
+                        FuzzySearch.normalize(f.getSearch()),
+                        f.getSupplierId(),
+                        isAll(f.getState()) ? null : f.getState().trim(),
+                        parseStatusFilter(f.getStatus()),
+                        f.getFromDate(),
+                        f.getToDate()),
+                PageResponse.request(page, size, Sort.by(Sort.Direction.DESC, "purchaseReturnId")));
+
+        List<PurchaseReturn> pageRows = returnPage.getContent();
+
+        if (pageRows.isEmpty()) {
+            return PageResponse.of(returnPage, List.of());
+        }
+
+        // Lines (with product and batch) for this page only, in one query. The
+        // returns are already managed, so this fills in their line collections
+        // and the rows are mapped in page order.
+        purchaseReturnRepository.findAllByIdInWithDetails(
+                pageRows.stream().map(PurchaseReturn::getPurchaseReturnId).toList());
+
+        List<PurchaseReturnDto> content = pageRows.stream()
+                .map(PurchaseReturnMapper::toDto)
+                .collect(Collectors.toList());
+
+        // Outstanding figures for this page's purchases only.
+        purchaseOutstandingCalculator.applyToReturns(content);
+
+        return PageResponse.of(returnPage, content);
+    }
+
+    // "All" / "All States" / "All Status" / blank = no filter.
+    private static boolean isAll(String value) {
+        String letters = FuzzySearch.normalize(value);
+        return letters.isEmpty()
+                || letters.equals("all")
+                || letters.equals("allstates")
+                || letters.equals("allstatus");
+    }
+
+    // The list screen's status labels or the constant names, case-insensitive.
+    private static PurchaseReturnStatus parseStatusFilter(String status) {
+
+        if (isAll(status)) {
+            return null;
+        }
+
+        return switch (FuzzySearch.normalize(status)) {
+            case "draft" -> PurchaseReturnStatus.DRAFT;
+            case "confirmed" -> PurchaseReturnStatus.CONFIRMED;
+            case "cancelled", "canceled" -> PurchaseReturnStatus.CANCELLED;
+            default -> throw new IllegalArgumentException("Unknown purchase return status: " + status);
+        };
+    }
+
+    // Returns of one location (locationColumn is pharmacyId or warehouseId),
+    // deleted drafts excluded, optionally narrowed by search, supplier, supplier
+    // state, status and return date. Purchase and supplier are fetched with the
+    // rows (one of each per return, so paging stays in the database) and
+    // plain-joined in the count query.
+    private static Specification<PurchaseReturn> purchaseReturnListSpec(
+            String locationColumn,
+            String locationId,
+            String term,
+            Long supplierId,
+            String state,
+            PurchaseReturnStatus status,
+            LocalDate fromDate,
+            LocalDate toDate) {
+
+        return (root, query, cb) -> {
+
+            boolean countQuery = Long.class.equals(query.getResultType())
+                    || long.class.equals(query.getResultType());
+
+            Join<?, ?> purchase;
+            Join<?, ?> supplier;
+
+            if (countQuery) {
+                purchase = root.join("purchase", JoinType.LEFT);
+                supplier = purchase.join("supplier", JoinType.LEFT);
+            } else {
+                purchase = (Join<?, ?>) root.fetch("purchase", JoinType.LEFT);
+                supplier = (Join<?, ?>) purchase.fetch("supplier", JoinType.LEFT);
+            }
+
+            List<Predicate> predicates = new ArrayList<>();
+
+            predicates.add(cb.equal(root.get(locationColumn), locationId));
+
+            // A deleted draft is hidden from every list; older rows have a null flag.
+            predicates.add(cb.or(
+                    cb.isNull(root.get("isDraftDeleted")),
+                    cb.isFalse(root.get("isDraftDeleted"))));
+
+            if (!term.isEmpty()) {
+                predicates.add(FuzzySearch.anyContains(
+                        cb,
+                        term,
+                        root.get("returnNo"),
+                        purchase.get("invoiceNo"),
+                        supplier.get("supplierName")));
+            }
+
+            if (supplierId != null) {
+                predicates.add(cb.equal(supplier.get("supplierId"), supplierId));
+            }
+
+            if (state != null) {
+                predicates.add(cb.equal(cb.trim(supplier.<String>get("state")), state));
+            }
+
+            if (status == PurchaseReturnStatus.CONFIRMED) {
+                // A row saved before the status column existed is shown as Confirmed.
+                predicates.add(cb.or(
+                        cb.equal(root.get("status"), status),
+                        cb.isNull(root.get("status"))));
+            } else if (status != null) {
+                predicates.add(cb.equal(root.get("status"), status));
+            }
+
+            // As on the list screen, a return with no date is not dropped by the
+            // date range.
+            if (fromDate != null) {
+                predicates.add(cb.or(
+                        cb.isNull(root.get("purchaseReturnDate")),
+                        cb.greaterThanOrEqualTo(
+                                root.get("purchaseReturnDate"), fromDate.atStartOfDay())));
+            }
+
+            if (toDate != null) {
+                predicates.add(cb.or(
+                        cb.isNull(root.get("purchaseReturnDate")),
+                        cb.lessThan(
+                                root.get("purchaseReturnDate"), toDate.plusDays(1).atStartOfDay())));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     @Override
