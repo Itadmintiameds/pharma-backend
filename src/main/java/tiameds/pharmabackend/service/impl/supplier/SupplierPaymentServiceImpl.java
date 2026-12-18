@@ -1,13 +1,24 @@
 package tiameds.pharmabackend.service.impl.supplier;
 
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.BeanUtils;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import tiameds.pharmabackend.context.LocationContext;
 import tiameds.pharmabackend.context.LocationContextResolver;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.supplier.SupplierPaymentDto;
+import tiameds.pharmabackend.dto.supplier.SupplierPaymentFilterOptionsDto;
 import tiameds.pharmabackend.dto.supplier.SupplierPaymentKpiResponse;
+import tiameds.pharmabackend.dto.supplier.SupplierPaymentListFilter;
+import tiameds.pharmabackend.dto.supplier.SupplierPaymentListItemDto;
 import tiameds.pharmabackend.entity.UserDetails;
 import tiameds.pharmabackend.entity.purchase.Purchase;
 import tiameds.pharmabackend.entity.supplier.SupplierMaster;
@@ -20,14 +31,20 @@ import tiameds.pharmabackend.repository.purchase.PurchaseRepository;
 import tiameds.pharmabackend.repository.purchase.PurchaseReturnRepository;
 import tiameds.pharmabackend.repository.supplier.SupplierMasterRepository;
 import tiameds.pharmabackend.repository.supplier.SupplierPaymentRepository;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.service.supplier.SupplierPaymentService;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -110,6 +127,174 @@ public class SupplierPaymentServiceImpl implements SupplierPaymentService {
         return payments.stream()
                 .map(supplierPaymentMapper::toDto)
                 .toList();
+    }
+
+    @Override
+    public PageResponse<SupplierPaymentListItemDto> getPaymentPage(
+            UserDetails user, int page, int size, SupplierPaymentListFilter filter) {
+
+        LocationContext location = resolveLocation(getPersistentUser(user));
+        SupplierPaymentListFilter f = filter != null ? filter : new SupplierPaymentListFilter();
+
+        String mode = isAll(f.getPaymentMode()) ? "" : f.getPaymentMode().trim().toLowerCase(Locale.ROOT);
+
+        // Newest payment first, as the list screen sorted them.
+        Page<SupplierPayment> paymentPage = supplierPaymentRepository.findAll(
+                paymentListSpec(
+                        location.isWarehouse() ? "warehouseId" : "pharmacyId",
+                        location.getLocationId(),
+                        FuzzySearch.normalize(f.getSearch()),
+                        f.getFromDate(),
+                        f.getToDate(),
+                        f.getSupplierId(),
+                        mode),
+                PageResponse.request(page, size, Sort.by(Sort.Direction.DESC, "supplierPaymentId")));
+
+        List<SupplierPayment> payments = paymentPage.getContent();
+
+        if (payments.isEmpty()) {
+            return PageResponse.of(paymentPage, List.of());
+        }
+
+        // Earlier payments on each purchase of this page, in one query.
+        Set<Long> purchaseIds = new HashSet<>();
+        for (SupplierPayment payment : payments) {
+            if (payment.getPurchase() != null) {
+                purchaseIds.add(payment.getPurchase().getPurchaseId());
+            }
+        }
+        Map<Long, List<Object[]>> paymentsByPurchase = new HashMap<>();
+        for (Object[] row : supplierPaymentRepository.findPaymentAmountsByPurchaseIds(purchaseIds)) {
+            paymentsByPurchase.computeIfAbsent((Long) row[0], k -> new ArrayList<>()).add(row);
+        }
+
+        List<SupplierPaymentListItemDto> content = payments.stream()
+                .map(payment -> toListItem(payment, paymentsByPurchase))
+                .toList();
+
+        return PageResponse.of(paymentPage, content);
+    }
+
+    @Override
+    public SupplierPaymentFilterOptionsDto getPaymentFilterOptions(UserDetails user) {
+
+        LocationContext location = resolveLocation(getPersistentUser(user));
+
+        List<Object[]> rows = location.isWarehouse()
+                ? supplierPaymentRepository.findPaidSuppliersByWarehouseId(location.getLocationId())
+                : supplierPaymentRepository.findPaidSuppliersByPharmacyId(location.getLocationId());
+
+        List<SupplierPaymentFilterOptionsDto.SupplierOption> suppliers = rows.stream()
+                .map(row -> new SupplierPaymentFilterOptionsDto.SupplierOption(
+                        (Long) row[0], (String) row[1]))
+                .sorted(Comparator.comparing(
+                        SupplierPaymentFilterOptionsDto.SupplierOption::supplierName,
+                        Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
+                .toList();
+
+        return new SupplierPaymentFilterOptionsDto(suppliers);
+    }
+
+    private SupplierPaymentListItemDto toListItem(
+            SupplierPayment payment, Map<Long, List<Object[]>> paymentsByPurchase) {
+
+        SupplierPaymentListItemDto item = new SupplierPaymentListItemDto();
+        BeanUtils.copyProperties(supplierPaymentMapper.toDto(payment), item);
+
+        if (payment.getSupplierMaster() != null) {
+            item.setSupplierName(payment.getSupplierMaster().getSupplierName());
+        }
+
+        Purchase purchase = payment.getPurchase();
+
+        if (purchase != null) {
+            item.setInvoiceNo(purchase.getInvoiceNo());
+            item.setGrnNo(purchase.getGrnNo());
+            item.setInvoiceDate(purchase.getInvoiceDate());
+            item.setPaymentType(purchase.getPaymentType());
+            item.setCreditDays(purchase.getCreditDays());
+            item.setInvoiceAmount(invoiceAmount(purchase));
+
+            double paidBefore = 0;
+            for (Object[] row : paymentsByPurchase.getOrDefault(purchase.getPurchaseId(), List.of())) {
+                Long otherId = (Long) row[1];
+                if (otherId != null && otherId < payment.getSupplierPaymentId() && row[2] != null) {
+                    paidBefore += ((Number) row[2]).doubleValue();
+                }
+            }
+            item.setTotalPaidBefore(paidBefore);
+        }
+
+        return item;
+    }
+
+    private static boolean isAll(String value) {
+        String letters = FuzzySearch.normalize(value);
+        return letters.isEmpty() || letters.equals("all");
+    }
+
+    // Payments on purchases of one location (locationColumn is the purchase's
+    // pharmacyId or warehouseId), optionally narrowed by search, payment date,
+    // supplier and payment mode. Purchase and supplier are fetched with the rows
+    // (each payment has one of each, so paging is unaffected) and plain-joined in
+    // the count query.
+    private static Specification<SupplierPayment> paymentListSpec(
+            String locationColumn,
+            String locationId,
+            String term,
+            LocalDate fromDate,
+            LocalDate toDate,
+            Long supplierId,
+            String paymentMode) {
+
+        return (root, query, cb) -> {
+
+            boolean countQuery = Long.class.equals(query.getResultType())
+                    || long.class.equals(query.getResultType());
+
+            Join<?, ?> purchase;
+            Join<?, ?> supplier;
+
+            if (countQuery) {
+                purchase = root.join("purchase", JoinType.INNER);
+                supplier = root.join("supplierMaster", JoinType.LEFT);
+            } else {
+                purchase = (Join<?, ?>) root.fetch("purchase", JoinType.INNER);
+                supplier = (Join<?, ?>) root.fetch("supplierMaster", JoinType.LEFT);
+            }
+
+            List<Predicate> predicates = new ArrayList<>();
+
+            predicates.add(cb.equal(purchase.get(locationColumn), locationId));
+
+            if (!term.isEmpty()) {
+                predicates.add(FuzzySearch.anyContains(
+                        cb,
+                        term,
+                        root.get("supplierPaymentNo"),
+                        purchase.get("invoiceNo"),
+                        purchase.get("grnNo"),
+                        supplier.get("supplierName")));
+            }
+
+            if (fromDate != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("supplierPaymentDate"), fromDate));
+            }
+
+            if (toDate != null) {
+                predicates.add(cb.lessThanOrEqualTo(root.get("supplierPaymentDate"), toDate));
+            }
+
+            if (supplierId != null) {
+                predicates.add(cb.equal(supplier.get("supplierId"), supplierId));
+            }
+
+            if (!paymentMode.isEmpty()) {
+                predicates.add(cb.equal(cb.lower(cb.trim(root.get("paymentMode"))), paymentMode));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     @Override

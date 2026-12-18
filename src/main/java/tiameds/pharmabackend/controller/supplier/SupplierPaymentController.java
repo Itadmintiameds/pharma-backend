@@ -6,7 +6,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.supplier.SupplierPaymentDto;
+import tiameds.pharmabackend.dto.supplier.SupplierPaymentListFilter;
+import tiameds.pharmabackend.dto.supplier.SupplierPaymentListItemDto;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.supplier.SupplierPaymentService;
 
@@ -52,6 +55,48 @@ public class SupplierPaymentController {
                 supplierPaymentService.getAllPayments(currentUser.getUser());
 
         return ResponseEntity.ok(payments);
+    }
+
+
+    // One page of the supplier payment list for the current pharmacy / warehouse,
+    // newest first. page is zero-based; size is capped at PageResponse.MAX_SIZE.
+    // search matches payment no., invoice no., GRN no. and supplier name;
+    // fromDate / toDate (yyyy-MM-dd) bound the payment date, both days included;
+    // supplierId is exact; paymentMode is case-insensitive ("All" or blank = no
+    // filter). Each row carries its purchase's supplier name, invoice no., GRN
+    // no., invoice date / amount, payment type, credit days and the amount paid
+    // on that purchase before it. /allSupplierPayments stays for other callers.
+    @PreAuthorize("@access.has('SUPPLIER_PAYMENT/SUPPLIER_PAYMENT/VIEW')")
+    @GetMapping("/page")
+    public ResponseEntity<?> getPaymentPage(
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @ModelAttribute SupplierPaymentListFilter filter) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        PageResponse<SupplierPaymentListItemDto> payments =
+                supplierPaymentService.getPaymentPage(currentUser.getUser(), page, size, filter);
+
+        return ResponseEntity.ok(payments);
+    }
+
+
+    // Suppliers with at least one payment at the current location, for the
+    // supplier payment list's supplier filter.
+    @PreAuthorize("@access.has('SUPPLIER_PAYMENT/SUPPLIER_PAYMENT/VIEW')")
+    @GetMapping("/filter-options")
+    public ResponseEntity<?> getPaymentFilterOptions(
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        return ResponseEntity.ok(supplierPaymentService.getPaymentFilterOptions(currentUser.getUser()));
     }
 
 

@@ -1,11 +1,18 @@
 package tiameds.pharmabackend.service.impl.supplier;
 
+import jakarta.persistence.criteria.Predicate;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import tiameds.pharmabackend.context.LocationContext;
 import tiameds.pharmabackend.context.LocationContextResolver;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.supplier.SupplierDuplicateCheckResponse;
+import tiameds.pharmabackend.dto.supplier.SupplierFilterOptionsDto;
+import tiameds.pharmabackend.dto.supplier.SupplierListFilter;
 import tiameds.pharmabackend.dto.supplier.SupplierMasterDto;
 import tiameds.pharmabackend.entity.PharmacyDetails;
 import tiameds.pharmabackend.entity.PharmacyOrganization;
@@ -18,11 +25,14 @@ import tiameds.pharmabackend.repository.PharmacyDetailsRepository;
 import tiameds.pharmabackend.repository.PharmacyOrganizationRepository;
 import tiameds.pharmabackend.repository.UserDetailsRepository;
 import tiameds.pharmabackend.repository.supplier.SupplierMasterRepository;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.repository.warehouse.WarehouseRepository;
 import tiameds.pharmabackend.service.supplier.SupplierMasterService;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.TreeSet;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -114,6 +124,138 @@ public class SupplierMasterServiceImpl implements SupplierMasterService {
                 .stream()
                 .map(supplierMasterMapper::toDto)
                 .collect(Collectors.toList());
+    }
+
+
+    @Override
+    public PageResponse<SupplierMasterDto> getSupplierPage(
+            UserDetails user, int page, int size, SupplierListFilter filter) {
+
+        LocationContext location = resolveListLocation(user);
+        SupplierListFilter f = filter != null ? filter : new SupplierListFilter();
+
+        String state = f.getState() == null ? "" : f.getState().trim();
+
+        // Default order is the id, as the unpaged list came back; the id is
+        // unique, so pages never overlap.
+        Page<SupplierMaster> supplierPage = supplierMasterRepository.findAll(
+                supplierListSpec(
+                        location.isWarehouse() ? "warehouseId" : "pharmacyId",
+                        location.getLocationId(),
+                        FuzzySearch.normalize(f.getSearch()),
+                        parseStatusFilter(f.getStatus()),
+                        isAll(state) ? "" : state),
+                PageResponse.request(page, size, Sort.by(Sort.Direction.ASC, "supplierId")));
+
+        return PageResponse.of(
+                supplierPage,
+                supplierPage.getContent().stream().map(supplierMasterMapper::toDto).toList());
+    }
+
+
+    @Override
+    public SupplierFilterOptionsDto getSupplierFilterOptions(UserDetails user) {
+
+        LocationContext location = resolveListLocation(user);
+
+        List<String> states = location.isWarehouse()
+                ? supplierMasterRepository.findDistinctStatesByWarehouseId(location.getLocationId())
+                : supplierMasterRepository.findDistinctStatesByPharmacyId(location.getLocationId());
+
+        // Trimmed, blanks skipped, de-duplicated and sorted ignoring case.
+        TreeSet<String> sorted = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (String state : states) {
+            if (state != null && !state.isBlank()) {
+                sorted.add(state.trim());
+            }
+        }
+
+        return new SupplierFilterOptionsDto(new ArrayList<>(sorted));
+    }
+
+    // The caller's current warehouse or pharmacy; a pharmacy must be one the
+    // user belongs to (same rule as getAllSuppliers).
+    private LocationContext resolveListLocation(UserDetails user) {
+
+        UserDetails persistentUser = userDetailsRepository.findById(user.getUserId())
+                .orElseThrow(() -> new RuntimeException("User not found"));
+
+        LocationContext location = locationContextResolver.resolve(persistentUser);
+
+        if (!location.isWarehouse()
+                && !pharmacyDetailsRepository.existsUserPharmacy(
+                        location.getLocationId(), persistentUser.getUserId())) {
+            throw new RuntimeException("You are not authorized to use this pharmacy.");
+        }
+
+        return location;
+    }
+
+    private static boolean isAll(String value) {
+        String letters = FuzzySearch.normalize(value);
+        return letters.isEmpty() || letters.equals("all")
+                || letters.equals("allstatus") || letters.equals("allstates");
+    }
+
+    // Status filter as a predicate builder input: null = no filter. "Active"
+    // matches every supplier that is not INACTIVE, as the list screen shows
+    // them; "Inactive" / "Blocked" match that status exactly.
+    private static SupplierStatusFilter parseStatusFilter(String status) {
+
+        if (isAll(status)) {
+            return null;
+        }
+
+        return switch (FuzzySearch.normalize(status)) {
+            case "active" -> SupplierStatusFilter.ACTIVE;
+            case "inactive" -> SupplierStatusFilter.INACTIVE;
+            case "blocked" -> SupplierStatusFilter.BLOCKED;
+            default -> throw new IllegalArgumentException("Unknown supplier status: " + status);
+        };
+    }
+
+    private enum SupplierStatusFilter { ACTIVE, INACTIVE, BLOCKED }
+
+    // Suppliers of one location (locationColumn is pharmacyId or warehouseId),
+    // optionally narrowed by search, status and state.
+    private static Specification<SupplierMaster> supplierListSpec(
+            String locationColumn,
+            String locationId,
+            String term,
+            SupplierStatusFilter status,
+            String state) {
+
+        return (root, query, cb) -> {
+
+            List<Predicate> predicates = new ArrayList<>();
+
+            predicates.add(cb.equal(root.get(locationColumn), locationId));
+
+            if (!term.isEmpty()) {
+                predicates.add(FuzzySearch.anyContains(
+                        cb,
+                        term,
+                        root.get("supplierName"),
+                        root.get("gstinNo"),
+                        root.get("contactPersonName")));
+            }
+
+            if (status == SupplierStatusFilter.ACTIVE) {
+                predicates.add(cb.or(
+                        cb.isNull(root.get("status")),
+                        cb.notEqual(root.get("status"), SupplierStatus.INACTIVE)));
+            } else if (status == SupplierStatusFilter.INACTIVE) {
+                predicates.add(cb.equal(root.get("status"), SupplierStatus.INACTIVE));
+            } else if (status == SupplierStatusFilter.BLOCKED) {
+                predicates.add(cb.equal(root.get("status"), SupplierStatus.BLOCKED));
+            }
+
+            if (!state.isEmpty()) {
+                predicates.add(cb.equal(cb.trim(root.get("state")), state));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
 

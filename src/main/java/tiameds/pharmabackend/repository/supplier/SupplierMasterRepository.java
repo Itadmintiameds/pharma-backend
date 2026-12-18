@@ -1,6 +1,7 @@
 package tiameds.pharmabackend.repository.supplier;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -10,7 +11,16 @@ import java.util.List;
 import java.util.Optional;
 
 @Repository
-public interface SupplierMasterRepository extends JpaRepository<SupplierMaster, Long> {
+public interface SupplierMasterRepository extends JpaRepository<SupplierMaster, Long>,
+        JpaSpecificationExecutor<SupplierMaster> {
+
+    // Distinct states of a pharmacy's / warehouse's suppliers, for the supplier
+    // list's state filter (GET /supplier/filter-options).
+    @Query("SELECT DISTINCT s.state FROM SupplierMaster s WHERE s.pharmacyId = :pharmacyId")
+    List<String> findDistinctStatesByPharmacyId(@Param("pharmacyId") String pharmacyId);
+
+    @Query("SELECT DISTINCT s.state FROM SupplierMaster s WHERE s.warehouseId = :warehouseId")
+    List<String> findDistinctStatesByWarehouseId(@Param("warehouseId") String warehouseId);
 
     List<SupplierMaster> findByPharmacyId(String pharmacyId);
 
