@@ -31,6 +31,8 @@ import tiameds.pharmabackend.repository.purchase.InventoryAuditRepository;
 import tiameds.pharmabackend.repository.purchase.InventoryRepository;
 import tiameds.pharmabackend.repository.purchase.PurchaseRepository;
 import tiameds.pharmabackend.repository.supplier.SupplierMasterRepository;
+import tiameds.pharmabackend.entity.warehouse.StockIndent;
+import tiameds.pharmabackend.repository.warehouse.StockIndentRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseInventoryRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseRepository;
 import tiameds.pharmabackend.service.impl.warehouse.stock.InventoryAdjusters;
@@ -65,6 +67,10 @@ public class PurchaseServiceImpl implements PurchaseService {
     private final WarehouseRepository warehouseRepository;
     private final WarehouseInventoryRepository warehouseInventoryRepository;
     private final PurchaseOutstandingCalculator purchaseOutstandingCalculator;
+    private final StockIndentRepository stockIndentRepository;
+
+    private static final String STOCK_INDENT_CLOSED = "CLOSED";
+    private static final String STOCK_INDENT_COMPLETED = "COMPLETED";
 
 
     @Override
@@ -135,6 +141,8 @@ public class PurchaseServiceImpl implements PurchaseService {
                 mapProductToPharmacy(product, pharmacy);
             }
         }
+
+        applyStockIndent(purchase, purchaseDto.getStockIndentId(), null);
 
         purchase.setGrnNo(generateGrnNo(pharmacyId));
         purchase.setCreatedBy(String.valueOf(persistentUser.getUserId()));
@@ -257,6 +265,52 @@ public class PurchaseServiceImpl implements PurchaseService {
     }
 
 
+    /**
+     * Links the purchase to an optional Stock Indent. The destination pharmacy is
+     * always taken from the indent itself, never from the request. Rejects an
+     * indent that is closed/completed, already linked to another purchase, or (for
+     * a warehouse purchase) raised against a different warehouse.
+     */
+    private void applyStockIndent(Purchase purchase, Long stockIndentId, String warehouseId) {
+
+        if (stockIndentId == null) {
+            purchase.setStockIndentId(null);
+            purchase.setDestinationPharmacyId(null);
+            return;
+        }
+
+        StockIndent indent = stockIndentRepository.findById(stockIndentId)
+                .orElseThrow(() -> new RuntimeException("Stock Indent not found: " + stockIndentId));
+
+        String status = indent.getStockIndentStatus() == null
+                ? ""
+                : indent.getStockIndentStatus().toUpperCase();
+        if (STOCK_INDENT_CLOSED.equals(status) || STOCK_INDENT_COMPLETED.equals(status)) {
+            throw new RuntimeException("Stock Indent " + indent.getStockIndentNo()
+                    + " is " + status.toLowerCase() + " and cannot be linked to a purchase.");
+        }
+
+        if (warehouseId != null && !Objects.equals(warehouseId, indent.getToWarehouseId())) {
+            throw new RuntimeException("Stock Indent " + indent.getStockIndentNo()
+                    + " was not raised to this warehouse.");
+        }
+
+        if (purchaseRepository.existsByStockIndentId(stockIndentId)) {
+            throw new RuntimeException("Stock Indent " + indent.getStockIndentNo()
+                    + " is already linked to another purchase.");
+        }
+
+        purchase.setStockIndentId(stockIndentId);
+        purchase.setDestinationPharmacyId(indent.getFromPharmacyId());
+    }
+
+
+    @Override
+    public List<Long> getLinkedStockIndentIds(UserDetails user) {
+        return purchaseRepository.findLinkedStockIndentIds();
+    }
+
+
     private PurchaseDto createWarehousePurchase(
             PurchaseDto purchaseDto, UserDetails persistentUser, String warehouseId) {
 
@@ -308,6 +362,8 @@ public class PurchaseServiceImpl implements PurchaseService {
                 // }
             }
         }
+
+        applyStockIndent(purchase, purchaseDto.getStockIndentId(), warehouseId);
 
         purchase.setGrnNo(generateGrnNoForWarehouse(warehouseId));
         purchase.setCreatedBy(actor);

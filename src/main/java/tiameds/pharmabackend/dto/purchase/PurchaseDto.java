@@ -13,6 +13,10 @@ public class PurchaseDto {
     private Long purchaseId;
     private String pharmacyId;
     private String warehouseId;
+    // Optional on create. destinationPharmacyId is derived from the indent on the
+    // server; any value sent for it is ignored.
+    private Long stockIndentId;
+    private String destinationPharmacyId;
     private Long supplierId;
     private String supplierName;
     private String grnNo;

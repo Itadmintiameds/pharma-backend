@@ -74,4 +74,16 @@ public interface PurchaseRepository extends JpaRepository<Purchase, Long> {
             @Param("year") Integer year
     );
 
+    // One Stock Indent can be linked to only one purchase.
+    boolean existsByStockIndentId(Long stockIndentId);
+
+    // Stock Indents already used by a purchase, so the Goods Receipt dropdown
+    // can leave them out.
+    @Query("""
+        SELECT DISTINCT p.stockIndentId
+        FROM Purchase p
+        WHERE p.stockIndentId IS NOT NULL
+    """)
+    List<Long> findLinkedStockIndentIds();
+
 }

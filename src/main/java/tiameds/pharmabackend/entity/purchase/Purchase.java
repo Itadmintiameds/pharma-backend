@@ -34,6 +34,16 @@ public class Purchase {
     @Column(name = "warehouse_id")
     private String warehouseId;
 
+    // Optional Stock Indent this purchase fulfils. One indent can be linked to
+    // only one purchase, hence unique (NULLs — unlinked purchases — don't clash).
+    @Column(name = "stock_indent_id", unique = true)
+    private Long stockIndentId;
+
+    // The pharmacy that raised the linked Stock Indent. Always copied from the
+    // indent on the server, never trusted from the request.
+    @Column(name = "destination_pharmacy_id")
+    private String destinationPharmacyId;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "supplier_id", referencedColumnName = "supplier_id")
     @JsonIgnore
