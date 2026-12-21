@@ -20,4 +20,7 @@ public interface PurchaseService {
             Integer year,
             UserDetails user);
 
+    // Ids of Stock Indents already linked to a purchase (one indent → one purchase).
+    List<Long> getLinkedStockIndentIds(UserDetails user);
+
 }

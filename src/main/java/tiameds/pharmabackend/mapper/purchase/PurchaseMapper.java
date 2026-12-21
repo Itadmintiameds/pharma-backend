@@ -22,6 +22,8 @@ public class PurchaseMapper {
         dto.setPurchaseId(entity.getPurchaseId());
         dto.setPharmacyId(entity.getPharmacyId());
         dto.setWarehouseId(entity.getWarehouseId());
+        dto.setStockIndentId(entity.getStockIndentId());
+        dto.setDestinationPharmacyId(entity.getDestinationPharmacyId());
         if (entity.getSupplier() != null) {
             dto.setSupplierId(entity.getSupplier().getSupplierId());
             dto.setSupplierName(entity.getSupplier().getSupplierName());
@@ -66,6 +68,8 @@ public class PurchaseMapper {
 
         entity.setPurchaseId(dto.getPurchaseId());
         entity.setPharmacyId(dto.getPharmacyId());
+        entity.setStockIndentId(dto.getStockIndentId());
+        entity.setDestinationPharmacyId(dto.getDestinationPharmacyId());
 
         if (dto.getSupplierId() != null) {
             SupplierMaster supplier = new SupplierMaster();

@@ -61,6 +61,22 @@ public class PurchaseController {
     }
 
 
+    // Stock Indents already linked to a purchase — the Goods Receipt "Stock
+    // Indent ID" dropdown hides these, since an indent fits only one purchase.
+    @PreAuthorize("@access.has('PURCHASE/PURCHASE/CREATE')")
+    @GetMapping("/linked-stock-indents")
+    public ResponseEntity<?> getLinkedStockIndentIds(
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        return ResponseEntity.ok(
+                purchaseService.getLinkedStockIndentIds(currentUser.getUser()));
+    }
+
+
     @PreAuthorize("@access.has('PURCHASE/PURCHASE/VIEW')")
     @GetMapping("/allPurchase")
     public ResponseEntity<?> getAllPurchases(
