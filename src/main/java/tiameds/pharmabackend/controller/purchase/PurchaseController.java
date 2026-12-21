@@ -7,6 +7,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import tiameds.pharmabackend.dto.purchase.PurchaseDto;
+import tiameds.pharmabackend.dto.purchase.PurchaseListFilter;
 import tiameds.pharmabackend.security.CustomUserDetails;
 import tiameds.pharmabackend.service.purchase.PurchaseService;
 
@@ -90,6 +91,33 @@ public class PurchaseController {
                 purchaseService.getAllPurchases(currentUser.getUser());
 
         return ResponseEntity.ok(purchases);
+    }
+
+
+    // One page of purchases, newest first: the Goods Receipt list screen and
+    // the purchase return picker. page is zero-based; size is capped at
+    // PageResponse.MAX_SIZE. The filters (all optional) are bound into
+    // PurchaseListFilter: search (supplier name, invoice no., GRN no., payment
+    // type, invoice date dd-mm-yyyy, product name / batch number on any line,
+    // ignoring case, spaces and punctuation), supplierId, paymentType
+    // (Cash / Credit), returnStatus (Not / Partially / Fully Returned) and
+    // fromDate / toDate (yyyy-MM-dd on the invoice date). /allPurchase is
+    // unchanged: the dashboards, supplier payment and stock adjustment screens
+    // still need every purchase.
+    @PreAuthorize("@access.has('PURCHASE/PURCHASE/VIEW')")
+    @GetMapping("/page")
+    public ResponseEntity<?> getPurchasePage(
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @ModelAttribute PurchaseListFilter filter) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        return ResponseEntity.ok(
+                purchaseService.getPurchasePage(currentUser.getUser(), page, size, filter));
     }
 
 

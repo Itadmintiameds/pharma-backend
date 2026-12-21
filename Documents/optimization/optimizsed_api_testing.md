@@ -1,6 +1,6 @@
 # Postman request guide: search and paginated endpoints
 
-These examples cover the paginated list endpoints (including the sales-return and product stock-summary filters), the stock-summary filter options, the pharmacy-scoped billing dashboard summary, the paged stock adjustment list, the paged user list with its filter options, the paged warehouse return list, the paged inter-store transfer and stock receipt lists, the paged supplier and supplier payment lists with their filter options, the paged transfer explorer list with its filter options, and the paged purchase return list. They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
+These examples cover the paginated list endpoints (including the sales-return and product stock-summary filters), the stock-summary filter options, the pharmacy-scoped billing dashboard summary, the paged stock adjustment list, the paged user list with its filter options, the paged warehouse return list, the paged inter-store transfer and stock receipt lists, the paged supplier and supplier payment lists with their filter options, the paged transfer explorer list with its filter options, the paged purchase return list, the paged Goods Receipt (purchase) list, and the paged organization product dropdown. They describe requests and representative response shapes for manual Postman checks; they are not test results from a live server.
 
 ## Postman environment
 
@@ -794,6 +794,136 @@ Send an option's `id` as `sourceId` / `destinationId` in request 18. `name` is `
 
 Rows have the same shape as `/purchase-return/allPurchaseReturn`, including the outstanding figures. Newest return first. Deleted drafts are left out. `/allPurchaseReturn` itself is unchanged and still returns the full array, because the add / edit / view return screens need every return.
 
+## 21. Purchase list (paged): Goods Receipt list and purchase return picker
+
+- Method: `GET`
+- URL: `{{baseUrl}}/purchase/page`
+- Permission: authenticated user needs `PURCHASE/PURCHASE/VIEW`.
+- Query params (all optional):
+
+  | Key | Example | Meaning |
+  | --- | --- | --- |
+  | `page` | `0` | First page |
+  | `size` | `10` | Page size (maximum 100) |
+  | `search` | `INV-1024` | Supplier name, invoice number, GRN number, payment type, invoice date (`dd-mm-yyyy`), or a product name / batch number on any line |
+  | `supplierId` | `7` | Supplier of the purchase |
+  | `paymentType` | `Credit` | `Cash` or `Credit`. Cash is every purchase that is not CREDIT |
+  | `returnStatus` | `Partially Returned` | `Not Returned`, `Partially Returned` or `Fully Returned` |
+  | `fromDate` | `2026-08-01` | Invoice date on or after (`yyyy-MM-dd`) |
+  | `toDate` | `2026-08-31` | Invoice date on or before (`yyyy-MM-dd`) |
+
+- Postman URL examples:
+  - `{{baseUrl}}/purchase/page?page=0&size=10`
+  - `{{baseUrl}}/purchase/page?search=GRN-2026`
+  - `{{baseUrl}}/purchase/page?search=03-08-2026` (invoice date)
+  - `{{baseUrl}}/purchase/page?search=paracetamol` (a product on one of the lines)
+  - `{{baseUrl}}/purchase/page?page=0&size=5&supplierId=7&paymentType=Credit` (what the return picker sends)
+  - `{{baseUrl}}/purchase/page?returnStatus=Partially%20Returned`
+  - `{{baseUrl}}/purchase/page?returnStatus=FULLY_RETURNED&fromDate=2026-08-01&toDate=2026-08-31`
+  - `{{baseUrl}}/purchase/page?paymentType=Bank` (expect an error: unknown payment type)
+- Headers: common JWT plus `X-Pharmacy-Id` (the user must be assigned to it) or `X-Warehouse-Id`.
+- Example `200 OK` response (line fields abbreviated):
+
+```json
+{
+  "content": [
+    {
+      "purchaseId": 118,
+      "pharmacyId": "{{pharmacyId}}",
+      "supplierId": 7,
+      "supplierName": "ABC Pharma",
+      "grnNo": "GRN-2026-00118",
+      "invoiceNo": "INV-1024",
+      "invoiceDate": "2026-08-03T00:00:00",
+      "invoiceAmount": 12500.00,
+      "paymentType": "CREDIT",
+      "creditDays": 30,
+      "totalGrossAmount": 11160.71,
+      "totalDiscount": 0.00,
+      "totalGst": 1339.29,
+      "totalNetAmount": 12500.00,
+      "returnStatus": "NOT_RETURNED",
+      "paidAmount": 0,
+      "returnedAmount": 0,
+      "outstandingAmount": 12500.00,
+      "purchaseDetails": [ { "...": "same line shape as /allPurchase, with availableStock" } ],
+      "returnedLines": [
+        {
+          "productId": "PROD-001",
+          "batchId": "BATCH-01",
+          "returnedQuantity": 4,
+          "returnedFreeQuantity": 0
+        }
+      ]
+    }
+  ],
+  "page": 0,
+  "size": 10,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+Newest purchase first. Rows have the same shape as `/purchase/allPurchase`, plus `returnedLines`. That field lists what has already been returned per product and batch, and is `[]` when nothing has. Every return counts except a deleted draft, whatever its status, and only the current revision of each line.
+
+The `returnStatus` filter uses that same count. It does not use the stored `returnStatus` field in the row, which counts confirmed returns only. So a purchase with only a draft return shows `"returnStatus": "NOT_RETURNED"` in the row, but is listed under `returnStatus=Partially Returned`. That is how the picker has always shown it.
+
+`/allPurchase` itself is unchanged and still returns the full array for the dashboards, supplier payment and stock adjustment screens.
+
+## 22. Organization product dropdown (paged)
+
+- Method: `GET`
+- URL: `{{baseUrl}}/product/stock-summary/organization`
+- Permission: any authenticated user; there is no method-level `@PreAuthorize` (same as request 6).
+- Query params (all optional):
+
+  | Key | Example | Meaning |
+  | --- | --- | --- |
+  | `page` | `0` | First page; the dropdown asks for `1`, `2`, … as the user scrolls |
+  | `size` | `10` | Page size (maximum 100); the dropdown sends `10` |
+  | `search` | `para` | Product name, brand name or product ID |
+
+- Postman URL examples:
+  - `{{baseUrl}}/product/stock-summary/organization?page=0&size=10`
+  - `{{baseUrl}}/product/stock-summary/organization?page=1&size=10` (the second set, as loaded on scroll)
+  - `{{baseUrl}}/product/stock-summary/organization?page=0&size=10&search=para`
+- Headers: common JWT plus `X-Pharmacy-Id`, or `X-Warehouse-Id` for a warehouse. The header picks where stock is read from; the products are always the whole organization's.
+- Example `200 OK` response:
+
+```json
+{
+  "message": "Product stock summaries retrieved successfully",
+  "count": 134,
+  "data": [
+    {
+      "productId": "PROD-001",
+      "productName": "Paracetamol 500 mg",
+      "brandName": "Example Brand",
+      "productCategoryId": 3,
+      "productCategoryName": "Tablet",
+      "manufacturerName": null,
+      "totalStock": 240,
+      "activeBatches": 2,
+      "nearExpiryBatches": 0,
+      "expiredBatches": 0,
+      "overallStatus": "ACTIVE",
+      "nearestExpiryDate": "2027-06-30"
+    }
+  ],
+  "page": 0,
+  "size": 10,
+  "totalPages": 14
+}
+```
+
+Ordered by stock at the current location, highest first (products with none come last, at `0`), then by name. `count` is the total across all pages; `data` holds only this page. This used to return every product in one response.
+
 ## Suggested manual checks
 
-For each list URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. For the exact bill lookup, try an existing bill number in the selected pharmacy, an unknown number, and a number belonging to another pharmacy; only the first should return a bill. For the dashboard summary, compare today's totals and the payment/customer-type breakdowns with the selected pharmacy's bills, confirm exactly 30 date points are returned, and verify dates with no bills have zero values. For the sales return list, check a date range that includes a return made late on `toDate` (it should be included), each `customerType` against the bill's type, and an invalid value such as `customerType=FOO` or `fromDate=11-12-2026` (expect `400`). For the product stock summary, check each `status` value against the rows' `overallStatus` and stock, confirm `count`/`totalPages` shrink with filters and that a later page of a filtered result has no repeats, confirm `categoryId` and `manufacturer` values from `/stock-summary/filter-options` return only matching products, and repeat one filtered request with `X-Warehouse-Id`. For the stock adjustment list, confirm the response is now an envelope, that newest adjustments come first, that `reason` with different casing returns nothing, and that a pharmacy the user isn't assigned to is refused. For the warehouse return list, check each `stockReturnType` (also with a hyphen instead of the en dash, and in lower case) and each `status`. Check that `All` returns the same as omitting the param, that `status=FOO` returns `400`, and that a return dated late on `toDate` is included. Search by a product name that appears on two lines of one return; the return should be listed once. Repeat with `X-Warehouse-Id` to see the returns sent to that warehouse. For the inter-store transfer list, check that each `status` value matches the row's `currentStatus` (a dispatched-then-received transfer should appear only under `Completed`), and that the counts for `Ready to Dispatch`, `Pending Receipt` and `Completed` equal the `/source/kpi` figures when no other filter is set. Check that `status=FOO` returns `400`, and that searching by part of a destination pharmacy's name finds its transfers. For the stock receipt list, confirm that `status=Pending%20Receipt` with no other filter returns `totalElements` equal to `pendingReceipts` from `/destination/kpi`. Also confirm that a transfer appears in the sender's request 12 and in the receiver's request 13, and in no other store's list. For the supplier list, compare `totalElements` (no filters) with the length of `/supplier/allSupplier`. Check that `status=Active` plus `status=Inactive` add up to the same total. Check that every state from `/supplier/filter-options` returns at least one supplier, and that `status=FOO` returns `400`. For the supplier payment list, compare `totalElements` with the length of `/supplier-payments/allSupplierPayments`. For a purchase with two payments, check that the newer row's `totalPaidBefore` equals the older one's `paymentAmount`. Check that `paymentMode=cheque` matches `Cheque` and that a payment dated on `toDate` is included. Every supplier from `/supplier-payments/filter-options` should return at least one payment. For the user list, compare `totalElements` (no filters) with the length of `/user/all`. Then check, with a non–Super Admin caller and again with a Super Admin caller, that Super Admins and their role are hidden or shown in both `/user/page` and `/user/filter-options`. Also confirm that a user at two pharmacies in the same city appears once under that `location`, that `status=Inactive` includes users with no status, and that paging with `sort=asc` has no repeats across pages. For the transfer explorer list, compare `totalElements` (no filters) with `totalTransfers` from `/requested-by/kpi`. They are equal only when nothing has been shipped to the warehouse, because the list also holds incoming rows. Check that every `sourceId` / `destinationId` from `/warehouse/list/filter-options` returns at least one row, and that `status=FOO` returns `400`. Check that consecutive pages (`page=0&size=5`, `page=1&size=5`) have no repeats. For the purchase return list, compare `totalElements` (no filters) with the number of rows in `/purchase-return/allPurchaseReturn` that have `isDraftDeleted: false`. Check that `Draft` plus `Confirmed` plus `Cancelled` add up to the same total, and that each `supplierId` and `state` only returns that supplier's or state's returns. Check that a return dated on `toDate` is included, that `status=FOO` returns `400`, and that a pharmacy the user isn't assigned to is refused. Pick one row and check that its `purchaseReturnDetails` and outstanding figures match the same return in `/allPurchaseReturn`. Also check `size=500` on a list endpoint to confirm the effective response size is capped at 100. For billing list and sales-return routes, verify that the user has the required permission; the dashboard summary has no method-level permission check. Without a valid JWT expect an authentication error.
+For each list URL, send (1) the default page, (2) a later page such as `page=1&size=2`, (3) a matching search, and (4) a search with no matches. Confirm that page metadata and row count change as expected and results remain scoped to the selected pharmacy/location. For the exact bill lookup, try an existing bill number in the selected pharmacy, an unknown number, and a number belonging to another pharmacy; only the first should return a bill. For the dashboard summary, compare today's totals and the payment/customer-type breakdowns with the selected pharmacy's bills, confirm exactly 30 date points are returned, and verify dates with no bills have zero values. For the sales return list, check a date range that includes a return made late on `toDate` (it should be included), each `customerType` against the bill's type, and an invalid value such as `customerType=FOO` or `fromDate=11-12-2026` (expect `400`). For the product stock summary, check each `status` value against the rows' `overallStatus` and stock, confirm `count`/`totalPages` shrink with filters and that a later page of a filtered result has no repeats, confirm `categoryId` and `manufacturer` values from `/stock-summary/filter-options` return only matching products, and repeat one filtered request with `X-Warehouse-Id`. For the stock adjustment list, confirm the response is now an envelope, that newest adjustments come first, that `reason` with different casing returns nothing, and that a pharmacy the user isn't assigned to is refused. For the warehouse return list, check each `stockReturnType` (also with a hyphen instead of the en dash, and in lower case) and each `status`. Check that `All` returns the same as omitting the param, that `status=FOO` returns `400`, and that a return dated late on `toDate` is included. Search by a product name that appears on two lines of one return; the return should be listed once. Repeat with `X-Warehouse-Id` to see the returns sent to that warehouse. For the inter-store transfer list, check that each `status` value matches the row's `currentStatus` (a dispatched-then-received transfer should appear only under `Completed`), and that the counts for `Ready to Dispatch`, `Pending Receipt` and `Completed` equal the `/source/kpi` figures when no other filter is set. Check that `status=FOO` returns `400`, and that searching by part of a destination pharmacy's name finds its transfers. For the stock receipt list, confirm that `status=Pending%20Receipt` with no other filter returns `totalElements` equal to `pendingReceipts` from `/destination/kpi`. Also confirm that a transfer appears in the sender's request 12 and in the receiver's request 13, and in no other store's list. For the supplier list, compare `totalElements` (no filters) with the length of `/supplier/allSupplier`. Check that `status=Active` plus `status=Inactive` add up to the same total. Check that every state from `/supplier/filter-options` returns at least one supplier, and that `status=FOO` returns `400`. For the supplier payment list, compare `totalElements` with the length of `/supplier-payments/allSupplierPayments`. For a purchase with two payments, check that the newer row's `totalPaidBefore` equals the older one's `paymentAmount`. Check that `paymentMode=cheque` matches `Cheque` and that a payment dated on `toDate` is included. Every supplier from `/supplier-payments/filter-options` should return at least one payment. For the user list, compare `totalElements` (no filters) with the length of `/user/all`. Then check, with a non–Super Admin caller and again with a Super Admin caller, that Super Admins and their role are hidden or shown in both `/user/page` and `/user/filter-options`. Also confirm that a user at two pharmacies in the same city appears once under that `location`, that `status=Inactive` includes users with no status, and that paging with `sort=asc` has no repeats across pages. For the transfer explorer list, compare `totalElements` (no filters) with `totalTransfers` from `/requested-by/kpi`. They are equal only when nothing has been shipped to the warehouse, because the list also holds incoming rows. Check that every `sourceId` / `destinationId` from `/warehouse/list/filter-options` returns at least one row, and that `status=FOO` returns `400`. Check that consecutive pages (`page=0&size=5`, `page=1&size=5`) have no repeats. For the purchase return list, compare `totalElements` (no filters) with the number of rows in `/purchase-return/allPurchaseReturn` that have `isDraftDeleted: false`. Check that `Draft` plus `Confirmed` plus `Cancelled` add up to the same total, and that each `supplierId` and `state` only returns that supplier's or state's returns. Check that a return dated on `toDate` is included, that `status=FOO` returns `400`, and that a pharmacy the user isn't assigned to is refused. Pick one row and check that its `purchaseReturnDetails` and outstanding figures match the same return in `/allPurchaseReturn`. For the Goods Receipt list, compare `totalElements` (no search) with the length of `/purchase/allPurchase`. Check that the newest purchase is first and that `page=0` and `page=1` have no repeats. Search by an invoice date in `dd-mm-yyyy` form and by a product that appears on two lines of one purchase; that purchase should be listed once. Pick one row and check that its `availableStock` and outstanding figures match the same purchase in `/allPurchase`. For the return picker filters:
+- Take a purchase with one return line of 4 units on a line bought as 10. Its `returnedLines` should show `returnedQuantity: 4`, and it should appear under `returnStatus=Partially Returned` but not under `Not Returned` or `Fully Returned`.
+- Return the rest of every line, quantity and free quantity both. It should move to `Fully Returned`.
+- Delete a draft return. Its quantities should drop out of `returnedLines`.
+- The three `returnStatus` totals should add up to the unfiltered `totalElements`.
+- `paymentType=Cash` plus `paymentType=Credit` should add up to the unfiltered total.
+- A purchase invoiced on `toDate` itself should be included. For the organization product dropdown, request `page=0&size=10`, then `page=1&size=10`, and so on. Check that `totalStock` never increases from one row to the next across pages, that no product appears twice, and that the rows of every page together add up to `count`. Search by part of a brand name and by a product ID. Repeat one request with `X-Warehouse-Id` and check that the stock figures change while the product set stays the same. Also check `size=500` on a list endpoint to confirm the effective response size is capped at 100. For billing list and sales-return routes, verify that the user has the required permission; the dashboard summary has no method-level permission check. Without a valid JWT expect an authentication error.

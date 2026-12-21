@@ -2,15 +2,31 @@ package tiameds.pharmabackend.repository.purchase;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import tiameds.pharmabackend.entity.purchase.Purchase;
 
+import java.util.Collection;
 import java.util.List;
 
 @Repository
-public interface PurchaseRepository extends JpaRepository<Purchase, Long> {
+public interface PurchaseRepository extends JpaRepository<Purchase, Long>,
+        JpaSpecificationExecutor<Purchase> {
+
+    // Second step of the paged list (/purchase/page): lines, with their product
+    // and batch, for one page's purchases. A collection can't be fetch-joined
+    // into the paged query itself without paging in memory.
+    @Query("""
+        SELECT DISTINCT p
+        FROM Purchase p
+        LEFT JOIN FETCH p.purchaseDetails d
+        LEFT JOIN FETCH d.product
+        LEFT JOIN FETCH d.batch
+        WHERE p.purchaseId IN :ids
+    """)
+    List<Purchase> findAllByIdInWithDetails(@Param("ids") Collection<Long> ids);
 
     List<Purchase> findByPharmacyId(String pharmacyId);
 

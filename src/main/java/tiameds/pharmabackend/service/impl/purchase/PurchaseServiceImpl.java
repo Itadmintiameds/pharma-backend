@@ -1,13 +1,27 @@
 package tiameds.pharmabackend.service.impl.purchase;
 
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import tiameds.pharmabackend.context.LocationContext;
 import tiameds.pharmabackend.context.LocationContextResolver;
+import tiameds.pharmabackend.dto.common.PageResponse;
 import tiameds.pharmabackend.dto.purchase.PurchaseDetailsDto;
 import tiameds.pharmabackend.dto.purchase.PurchaseDto;
+import tiameds.pharmabackend.dto.purchase.PurchaseListFilter;
+import tiameds.pharmabackend.dto.purchase.PurchaseReturnedLineDto;
 import tiameds.pharmabackend.entity.PharmacyDetails;
 import tiameds.pharmabackend.entity.UserDetails;
 import tiameds.pharmabackend.entity.product.BatchDetails;
@@ -17,6 +31,7 @@ import tiameds.pharmabackend.entity.purchase.Inventory;
 import tiameds.pharmabackend.entity.purchase.InventoryAudit;
 import tiameds.pharmabackend.entity.purchase.Purchase;
 import tiameds.pharmabackend.entity.purchase.PurchaseDetails;
+import tiameds.pharmabackend.entity.purchase.PurchaseReturnDetails;
 import tiameds.pharmabackend.entity.supplier.SupplierMaster;
 import tiameds.pharmabackend.enums.LocationType;
 import tiameds.pharmabackend.enums.ReturnStatus;
@@ -30,7 +45,9 @@ import tiameds.pharmabackend.repository.product.ProductDetailsRepository;
 import tiameds.pharmabackend.repository.purchase.InventoryAuditRepository;
 import tiameds.pharmabackend.repository.purchase.InventoryRepository;
 import tiameds.pharmabackend.repository.purchase.PurchaseRepository;
+import tiameds.pharmabackend.repository.purchase.PurchaseReturnDetailsRepository;
 import tiameds.pharmabackend.repository.supplier.SupplierMasterRepository;
+import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.entity.warehouse.StockIndent;
 import tiameds.pharmabackend.repository.warehouse.StockIndentRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseInventoryRepository;
@@ -42,6 +59,7 @@ import tiameds.pharmabackend.service.warehouse.stock.StockAdjustment;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +86,7 @@ public class PurchaseServiceImpl implements PurchaseService {
     private final WarehouseInventoryRepository warehouseInventoryRepository;
     private final PurchaseOutstandingCalculator purchaseOutstandingCalculator;
     private final StockIndentRepository stockIndentRepository;
+    private final PurchaseReturnDetailsRepository purchaseReturnDetailsRepository;
 
     private static final String STOCK_INDENT_CLOSED = "CLOSED";
     private static final String STOCK_INDENT_COMPLETED = "COMPLETED";
@@ -478,6 +497,333 @@ public class PurchaseServiceImpl implements PurchaseService {
         purchaseOutstandingCalculator.applyToPurchases(purchases);
 
         return purchases;
+    }
+
+    @Override
+    public PageResponse<PurchaseDto> getPurchasePage(
+            UserDetails user, int page, int size, PurchaseListFilter filter) {
+
+        UserDetails persistentUser = userDetailsRepository.findById(user.getUserId())
+                .orElseThrow(() -> new RuntimeException("User not found"));
+
+        LocationContext location = locationContextResolver.resolve(persistentUser);
+
+        // Same access rule as getAllPurchases: a pharmacy caller must be assigned
+        // to the pharmacy; a warehouse caller sees its warehouse's purchases.
+        if (!location.isWarehouse()) {
+            boolean valid = pharmacyDetailsRepository.existsUserPharmacy(
+                    location.getLocationId(),
+                    persistentUser.getUserId());
+
+            if (!valid) {
+                throw new RuntimeException("You are not authorized to use this pharmacy.");
+            }
+        }
+
+        PurchaseListFilter f = filter != null ? filter : new PurchaseListFilter();
+
+        // Newest purchase first; the id makes the order stable across pages.
+        Page<Purchase> purchasePage = purchaseRepository.findAll(
+                purchaseListSpec(
+                        location.isWarehouse() ? "warehouseId" : "pharmacyId",
+                        location.getLocationId(),
+                        FuzzySearch.normalize(f.getSearch()),
+                        f.getSupplierId(),
+                        parsePaymentTypeFilter(f.getPaymentType()),
+                        parseReturnStatusFilter(f.getReturnStatus()),
+                        f.getFromDate(),
+                        f.getToDate()),
+                PageResponse.request(page, size, Sort.by(Sort.Direction.DESC, "purchaseId")));
+
+        List<Purchase> pageRows = purchasePage.getContent();
+
+        if (pageRows.isEmpty()) {
+            return PageResponse.of(purchasePage, List.of());
+        }
+
+        // Lines (with product and batch) for this page only, in one query. The
+        // purchases are already managed, so this fills in their line collections
+        // and the rows are mapped in page order.
+        purchaseRepository.findAllByIdInWithDetails(
+                pageRows.stream().map(Purchase::getPurchaseId).toList());
+
+        List<PurchaseDto> content = pageRows.stream()
+                .map(PurchaseMapper::toDto)
+                .collect(Collectors.toList());
+
+        // Stock on hand and outstanding figures for this page's purchases only.
+        applyAvailableStock(content, location);
+        purchaseOutstandingCalculator.applyToPurchases(content);
+        applyReturnedLines(content, location);
+
+        return PageResponse.of(purchasePage, content);
+    }
+
+    // Sets returnedLines on each row: per product + batch, what has already
+    // gone back to the supplier, in one grouped query for the whole page. A
+    // purchase with nothing returned gets an empty list.
+    private void applyReturnedLines(List<PurchaseDto> purchases, LocationContext location) {
+
+        Map<Long, List<PurchaseReturnedLineDto>> byPurchase = new HashMap<>();
+
+        for (Object[] row : purchaseReturnDetailsRepository.sumReturnedByPurchaseProductAndBatch(
+                purchases.stream().map(PurchaseDto::getPurchaseId).toList(),
+                location.isWarehouse(),
+                location.getLocationId())) {
+
+            byPurchase.computeIfAbsent((Long) row[0], id -> new ArrayList<>())
+                    .add(new PurchaseReturnedLineDto(
+                            (String) row[1],
+                            (String) row[2],
+                            row[3] != null ? ((Number) row[3]).longValue() : 0L,
+                            row[4] != null ? ((Number) row[4]).longValue() : 0L));
+        }
+
+        purchases.forEach(p -> p.setReturnedLines(
+                byPurchase.getOrDefault(p.getPurchaseId(), List.of())));
+    }
+
+    private static boolean isAllFilter(String value) {
+        String letters = FuzzySearch.normalize(value);
+        return letters.isEmpty()
+                || letters.equals("all")
+                || letters.equals("allpaymenttypes")
+                || letters.equals("allreturnstatuses");
+    }
+
+    // "Cash" / "Credit", case-insensitive; null for no filter.
+    private static String parsePaymentTypeFilter(String paymentType) {
+
+        if (isAllFilter(paymentType)) {
+            return null;
+        }
+
+        return switch (FuzzySearch.normalize(paymentType)) {
+            case "cash" -> "CASH";
+            case "credit" -> "CREDIT";
+            default -> throw new IllegalArgumentException("Unknown payment type: " + paymentType);
+        };
+    }
+
+    // The picker's labels or the constant names, case-insensitive; null for no
+    // filter.
+    private static ReturnStatus parseReturnStatusFilter(String returnStatus) {
+
+        if (isAllFilter(returnStatus)) {
+            return null;
+        }
+
+        return switch (FuzzySearch.normalize(returnStatus)) {
+            case "notreturned" -> ReturnStatus.NOT_RETURNED;
+            case "partiallyreturned" -> ReturnStatus.PARTIALLY_RETURNED;
+            case "fullyreturned" -> ReturnStatus.FULLY_RETURNED;
+            default -> throw new IllegalArgumentException("Unknown return status: " + returnStatus);
+        };
+    }
+
+    /**
+     * Return status of a purchase, as the purchase return picker works it out
+     * (utils/purchaseReturnTotals.ts deriveReturnStatus), so that filtering in
+     * the database gives the rows the picker used to show.
+     *
+     * <p>For each purchase line, the returned quantity and free quantity are the
+     * sums over the return lines with the same product and batch (see
+     * {@link #countableReturnLine} for which count). Then:
+     * <ul>
+     *   <li>Not Returned: no line has anything returned (a purchase with no
+     *       lines included).</li>
+     *   <li>Fully Returned: something is returned and every line has its
+     *       quantity and its free quantity returned in full.</li>
+     *   <li>Partially Returned: something is returned and some line still has
+     *       quantity or free quantity left.</li>
+     * </ul>
+     *
+     * <p>This is not the stored Purchase.returnStatus, which counts confirmed
+     * returns only.
+     */
+    private static Predicate returnStatusPredicate(
+            ReturnStatus status,
+            Root<Purchase> root,
+            CriteriaQuery<?> query,
+            CriteriaBuilder cb,
+            String locationColumn,
+            String locationId) {
+
+        // Some line has something returned. Quantities are never negative, so
+        // a positive sum means some return line is positive.
+        Subquery<Long> anyReturned = query.subquery(Long.class);
+        Root<PurchaseDetails> line = anyReturned.from(PurchaseDetails.class);
+        Root<PurchaseReturnDetails> returnLine = anyReturned.from(PurchaseReturnDetails.class);
+        Join<?, ?> purchaseReturn = returnLine.join("purchaseReturn");
+        anyReturned.select(cb.literal(1L)).where(
+                cb.equal(line.get("purchase"), root),
+                cb.equal(purchaseReturn.get("purchase"), root),
+                cb.equal(returnLine.get("product"), line.get("product")),
+                cb.equal(returnLine.get("batch"), line.get("batch")),
+                countableReturnLine(cb, returnLine, purchaseReturn, locationColumn, locationId),
+                cb.or(
+                        cb.gt(cb.coalesce(returnLine.<Long>get("purchaseReturnQuantity"), 0L), 0L),
+                        cb.gt(cb.coalesce(returnLine.<Long>get("freeReturnQuantity"), 0L), 0L)));
+
+        if (status == ReturnStatus.NOT_RETURNED) {
+            return cb.not(cb.exists(anyReturned));
+        }
+
+        // Some line still has quantity or free quantity left to return.
+        Subquery<Long> openLine = query.subquery(Long.class);
+        Root<PurchaseDetails> open = openLine.from(PurchaseDetails.class);
+        openLine.select(cb.literal(1L)).where(
+                cb.equal(open.get("purchase"), root),
+                cb.or(
+                        cb.lt(
+                                returnedSum(openLine, cb, root, open, "purchaseReturnQuantity",
+                                        locationColumn, locationId),
+                                cb.coalesce(open.<Long>get("purchaseQuantity"), 0L)),
+                        cb.lt(
+                                returnedSum(openLine, cb, root, open, "freeReturnQuantity",
+                                        locationColumn, locationId),
+                                cb.coalesce(open.<Long>get("freeQuantity"), 0L))));
+
+        return status == ReturnStatus.FULLY_RETURNED
+                ? cb.and(cb.exists(anyReturned), cb.not(cb.exists(openLine)))
+                : cb.and(cb.exists(anyReturned), cb.exists(openLine));
+    }
+
+    // Sum of one quantity column over the return lines matching a purchase
+    // line's product and batch, 0 when there are none.
+    private static Expression<Long> returnedSum(
+            Subquery<Long> parent,
+            CriteriaBuilder cb,
+            Root<Purchase> purchase,
+            Root<PurchaseDetails> line,
+            String quantityColumn,
+            String locationColumn,
+            String locationId) {
+
+        Subquery<Long> sum = parent.subquery(Long.class);
+        Root<PurchaseReturnDetails> returnLine = sum.from(PurchaseReturnDetails.class);
+        Join<?, ?> purchaseReturn = returnLine.join("purchaseReturn");
+        sum.select(cb.coalesce(cb.sum(returnLine.<Long>get(quantityColumn)), 0L)).where(
+                cb.equal(purchaseReturn.get("purchase"), purchase),
+                cb.equal(returnLine.get("product"), line.get("product")),
+                cb.equal(returnLine.get("batch"), line.get("batch")),
+                countableReturnLine(cb, returnLine, purchaseReturn, locationColumn, locationId));
+        return sum;
+    }
+
+    // Which return lines count, as in sumReturnedByPurchaseProductAndBatch: a
+    // return of the same location that is not a deleted draft (any status), and
+    // the line's current revision.
+    private static Predicate countableReturnLine(
+            CriteriaBuilder cb,
+            Root<PurchaseReturnDetails> returnLine,
+            Join<?, ?> purchaseReturn,
+            String locationColumn,
+            String locationId) {
+
+        return cb.and(
+                cb.equal(purchaseReturn.get(locationColumn), locationId),
+                cb.or(
+                        cb.isNull(purchaseReturn.get("isDraftDeleted")),
+                        cb.isFalse(purchaseReturn.get("isDraftDeleted"))),
+                cb.or(
+                        cb.isNull(returnLine.get("isActive")),
+                        cb.isTrue(returnLine.get("isActive"))));
+    }
+
+    // Purchases of one location (locationColumn is pharmacyId or warehouseId),
+    // optionally narrowed by a search over the fields the list screen searched:
+    // supplier name, invoice no., GRN no., payment type, invoice date (as
+    // dd-mm-yyyy) and the product name / batch number on any line. Supplier is
+    // fetched with the rows (one per purchase, so paging stays in the database)
+    // and plain-joined in the count query; lines are matched with EXISTS so a
+    // purchase with two matching lines is counted once.
+    //
+    // The other filters: supplier id; payment type (CREDIT matches CREDIT in
+    // any case, CASH every other purchase, a blank one included); return status
+    // (see returnStatusPredicate); and invoice date between fromDate and toDate,
+    // both days included, keeping a purchase with no invoice date.
+    private static Specification<Purchase> purchaseListSpec(
+            String locationColumn,
+            String locationId,
+            String term,
+            Long supplierId,
+            String paymentType,
+            ReturnStatus returnStatus,
+            LocalDate fromDate,
+            LocalDate toDate) {
+
+        return (root, query, cb) -> {
+
+            boolean countQuery = Long.class.equals(query.getResultType())
+                    || long.class.equals(query.getResultType());
+
+            Join<?, ?> supplier = countQuery
+                    ? root.join("supplier", JoinType.LEFT)
+                    : (Join<?, ?>) root.fetch("supplier", JoinType.LEFT);
+
+            List<Predicate> predicates = new ArrayList<>();
+
+            predicates.add(cb.equal(root.get(locationColumn), locationId));
+
+            if (!term.isEmpty()) {
+                Subquery<Long> lineMatch = query.subquery(Long.class);
+                Root<PurchaseDetails> line = lineMatch.from(PurchaseDetails.class);
+                Join<?, ?> product = line.join("product", JoinType.LEFT);
+                Join<?, ?> batch = line.join("batch", JoinType.LEFT);
+                lineMatch.select(cb.literal(1L)).where(
+                        cb.equal(line.get("purchase"), root),
+                        FuzzySearch.anyContains(
+                                cb,
+                                term,
+                                product.get("productName"),
+                                batch.get("batchNumber")));
+
+                predicates.add(cb.or(
+                        FuzzySearch.anyContains(
+                                cb,
+                                term,
+                                supplier.get("supplierName"),
+                                root.get("invoiceNo"),
+                                root.get("grnNo"),
+                                root.get("paymentType"),
+                                cb.function("to_char", String.class,
+                                        root.get("invoiceDate"), cb.literal("DD-MM-YYYY"))),
+                        cb.exists(lineMatch)));
+            }
+
+            if (supplierId != null) {
+                predicates.add(cb.equal(supplier.get("supplierId"), supplierId));
+            }
+
+            if (paymentType != null) {
+                Predicate credit = cb.equal(
+                        cb.upper(cb.coalesce(root.<String>get("paymentType"), "")), "CREDIT");
+                predicates.add("CREDIT".equals(paymentType) ? credit : cb.not(credit));
+            }
+
+            if (returnStatus != null) {
+                predicates.add(returnStatusPredicate(
+                        returnStatus, root, query, cb, locationColumn, locationId));
+            }
+
+            if (fromDate != null) {
+                predicates.add(cb.or(
+                        cb.isNull(root.get("invoiceDate")),
+                        cb.greaterThanOrEqualTo(
+                                root.<LocalDateTime>get("invoiceDate"), fromDate.atStartOfDay())));
+            }
+
+            if (toDate != null) {
+                predicates.add(cb.or(
+                        cb.isNull(root.get("invoiceDate")),
+                        cb.lessThan(
+                                root.<LocalDateTime>get("invoiceDate"),
+                                toDate.plusDays(1).atStartOfDay())));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     @Override

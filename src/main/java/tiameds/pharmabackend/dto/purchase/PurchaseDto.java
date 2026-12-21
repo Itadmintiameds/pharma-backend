@@ -1,5 +1,6 @@
 package tiameds.pharmabackend.dto.purchase;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 import tiameds.pharmabackend.enums.ReturnStatus;
 
@@ -49,4 +50,11 @@ public class PurchaseDto {
     private String modifiedBy;
     private LocalDateTime modifiedAt;
     private List<PurchaseDetailsDto> purchaseDetails;
+
+    // Read-only. Set by GET /purchase/page only (left out of every other
+    // response): per product + batch, what the returns raised against this
+    // purchase have already sent back. Every return counts except a deleted
+    // draft, current line revisions only, as the purchase return picker counts.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<PurchaseReturnedLineDto> returnedLines;
 }

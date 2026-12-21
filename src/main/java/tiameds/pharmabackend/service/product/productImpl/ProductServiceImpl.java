@@ -2,6 +2,8 @@ package tiameds.pharmabackend.service.product.productImpl;
 
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -857,13 +859,14 @@ public class ProductServiceImpl implements ProductService {
                 .stream().map(StockRow::of).collect(Collectors.toList());
     }
 
-    // ===== API 1 (org catalog + current-location stock): every product in the
+    // ===== API 1 (org catalog + current-location stock): products of the
     // organization, each with the stock held at the location (pharmacy or warehouse)
     // the caller is currently operating on via the header (0 when that location holds
-    // none), ordered by stock descending =====
+    // none), ordered by stock descending, one page at a time =====
     @Override
     @Transactional(readOnly = true)
-    public List<ProductStockSummaryDto> getProductStockSummariesByOrganization() {
+    public PageResponse<ProductStockSummaryDto> getProductStockSummariesByOrganization(
+            int page, int size, String search) {
 
         // The organization is derived from the authenticated user, never taken from the client.
         Long organizationId = organizationService
@@ -873,19 +876,82 @@ public class ProductServiceImpl implements ProductService {
         // Stock is scoped to the location (pharmacy or warehouse) the caller is currently
         // on, resolved from the header exactly like the other stock endpoints; products
         // with no stock there still appear (with zero stock) because the catalog is org-wide.
+        LocationContext loc = currentLocation();
+
+        // The order (stock at the location, highest first) is set inside the spec,
+        // so the page request itself is unsorted.
+        Page<ProductDetails> products = productRepo.findAll(
+                orgStockSummarySpec(organizationId, loc, FuzzySearch.normalize(search)),
+                PageResponse.request(page, size, Sort.unsorted()));
+
+        // Stock rows of this page's products only, grouped by product.
         Map<String, List<StockRow>> stockByProduct =
-                stockRowsForLocation(currentLocation())
+                stockRowsForProducts(loc, products.getContent())
                         .stream()
                         .filter(row -> row.product() != null)
                         .collect(Collectors.groupingBy(row -> row.product().getProductId()));
 
-        return productRepo.findByOrganization_OrganizationId(organizationId)
-                .stream()
-                .map(product -> toStockSummary(
-                        product,
-                        stockByProduct.getOrDefault(product.getProductId(), List.of())))
-                .sorted(Comparator.comparingLong(ProductStockSummaryDto::getTotalStock).reversed())
-                .collect(Collectors.toList());
+        return PageResponse.of(
+                products,
+                products.getContent()
+                        .stream()
+                        .map(product -> toStockSummary(
+                                product,
+                                stockByProduct.getOrDefault(product.getProductId(), List.of())))
+                        .toList());
+    }
+
+    // Products of the organization, optionally narrowed by search on product
+    // name, brand name and product id, ordered by their total stock at the
+    // location (0 when it holds none) highest first, then by name and id so
+    // pages never overlap. The stock order is a correlated SUM subquery on the
+    // location's inventory table; it, and the category fetch, are left out of
+    // the count query.
+    private static Specification<ProductDetails> orgStockSummarySpec(
+            Long organizationId, LocationContext loc, String term) {
+
+        return (root, query, cb) -> {
+
+            boolean countQuery = Long.class.equals(query.getResultType())
+                    || long.class.equals(query.getResultType());
+
+            if (!countQuery) {
+                root.fetch("productCategory", JoinType.LEFT);
+
+                Subquery<Long> stock = query.subquery(Long.class);
+                if (loc.isWarehouse()) {
+                    Root<WarehouseInventory> wi = stock.from(WarehouseInventory.class);
+                    stock.select(cb.sum(wi.<Long>get("totalStock"))).where(
+                            cb.equal(wi.get("product"), root),
+                            cb.equal(wi.get("warehouse").get("warehouseId"), loc.getLocationId()));
+                } else {
+                    Root<Inventory> inv = stock.from(Inventory.class);
+                    stock.select(cb.sum(inv.<Long>get("totalStock"))).where(
+                            cb.equal(inv.get("product"), root),
+                            cb.equal(inv.get("pharmacy").get("pharmacyId"), loc.getLocationId()));
+                }
+
+                query.orderBy(
+                        cb.desc(cb.coalesce(stock, 0L)),
+                        cb.asc(root.get("productName")),
+                        cb.asc(root.get("productId")));
+            }
+
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(
+                    root.get("organization").get("organizationId"), organizationId));
+
+            if (!term.isEmpty()) {
+                predicates.add(FuzzySearch.anyContains(
+                        cb,
+                        term,
+                        root.get("productName"),
+                        root.get("brandName"),
+                        root.get("productId")));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     // Pre-onboard duplicate check for the frontend: mirrors the guard in onboardProduct so

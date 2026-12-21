@@ -189,18 +189,28 @@ public class ProductController {
         return ResponseEntity.ok(response);
     }
 
-    // API 1 (org catalog): all products of the caller's organization (derived from the
-    // authenticated user), each with the stock held at the caller's current location
-    // (pharmacy or warehouse, from the header), ordered by stock descending. Products
-    // with no stock at that location still appear (stock 0).
+    // API 1 (org catalog): one page of the caller's organization's products (org derived
+    // from the authenticated user), each with the stock held at the caller's current
+    // location (pharmacy or warehouse, from the header), ordered by stock descending.
+    // Products with no stock at that location still appear (stock 0). Backs the
+    // Goods Receipt product dropdown, which loads 10 at a time as it scrolls.
+    // page is zero-based; size defaults to 20, max 100; search (optional) matches
+    // product name, brand name and product id, ignoring case, spaces and punctuation.
+    // count is the total across all pages; data holds this page's rows.
     @GetMapping("/stock-summary/organization")
-    public ResponseEntity<Map<String, Object>> getProductStockSummariesByOrganization() {
-        List<ProductStockSummaryDto> summaries =
-                pharmaProductService.getProductStockSummariesByOrganization();
+    public ResponseEntity<Map<String, Object>> getProductStockSummariesByOrganization(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search) {
+        PageResponse<ProductStockSummaryDto> summaries =
+                pharmaProductService.getProductStockSummariesByOrganization(page, size, search);
         Map<String, Object> response = new HashMap<>();
         response.put("message", "Product stock summaries retrieved successfully");
-        response.put("count", summaries.size());
-        response.put("data", summaries);
+        response.put("count", summaries.getTotalElements());
+        response.put("data", summaries.getContent());
+        response.put("page", summaries.getPage());
+        response.put("size", summaries.getSize());
+        response.put("totalPages", summaries.getTotalPages());
         return ResponseEntity.ok(response);
     }
 

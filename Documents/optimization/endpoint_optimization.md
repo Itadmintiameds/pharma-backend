@@ -12,6 +12,7 @@
 - Follow-up (uncommitted, 16 December 2026): inter-store transfer list `GET /warehouse/distribution/warehouse/source` and stock receipt list `GET /warehouse/distribution/warehouse/destination` paginated with search, current-status and date-range filters.
 - Follow-up (uncommitted, 16 December 2026): new paged, filtered supplier list `GET /supplier/page` with `GET /supplier/filter-options`, and new paged, filtered supplier payment list `GET /supplier-payments/page` with `GET /supplier-payments/filter-options`. `/supplier/allSupplier` and `/supplier-payments/allSupplierPayments` are unchanged.
 - Follow-up (uncommitted, 18 December 2026): new paged, filtered purchase return list `GET /purchase-return/page` (`/purchase-return/allPurchaseReturn` is unchanged); transfer explorer list `GET /warehouse/distribution/warehouse/list` paginated with search, status, date-range and source / destination store filters, plus new `GET /warehouse/distribution/warehouse/list/filter-options`.
+- Follow-up (uncommitted, 21 December 2026): new paged, searchable Goods Receipt list `GET /purchase/page` (`/purchase/allPurchase` is unchanged); `GET /product/stock-summary/organization` paginated with `search` for the Goods Receipt product dropdown, which loads 10 products at a time as it scrolls. Later the same day: `/purchase/page` gained supplier, payment type, return status and invoice date filters plus `returnedLines`, and the Add Purchase Return invoice picker moved to it.
 
 ## Endpoints changed
 
@@ -205,7 +206,65 @@ The response is `PageResponse<PurchaseReturnDto>`. Each row has the same shape a
 
 **Two-step load.** Purchase and supplier are fetch-joined in the page query (one of each per return, so paging stays in the database) and plain-joined in the count query. Lines are a collection, so `findAllByIdInWithDetails` then loads the page's lines, products and batches in one query. Before, each row loaded its own lines lazily. The rows are mapped in page order.
 
-### Supplier list (paged)
+### Goods Receipt (purchase) list (paged)
+
+`GET /purchase/page` is a new, server-side paged and filtered list of purchases. Two screens use it: the Goods Receipt list and the invoice picker on Add Purchase Return (step 1). `GET /purchase/allPurchase` is untouched, because several screens still need every purchase at once:
+
+- the purchase overview and warehouse manager dashboards, which aggregate over all purchases;
+- Create Supplier Payment;
+- the stock adjustment limit check.
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `page` | `0` | Zero-based page |
+| `size` | `20` | Page size, capped at 100 (Goods Receipt sends 10, the return picker 5) |
+| `search` | none | Supplier name, invoice number, GRN number, payment type, invoice date as `dd-mm-yyyy`, or the product name / batch number on any line (fuzzy). These are the fields the Goods Receipt screen searched in the browser |
+| `supplierId` | none | Supplier of the purchase, exact |
+| `paymentType` | none | `Cash` or `Credit`, case-insensitive. Credit means `payment_type` is `CREDIT` in any case. Cash means every other purchase, including one with no payment type, which is how the picker badged them |
+| `returnStatus` | none | `Not Returned`, `Partially Returned` or `Fully Returned` (or the constant names), case-insensitive. See **Return status** below |
+| `fromDate` / `toDate` | none | `yyyy-MM-dd` on the invoice date, both days included. A purchase with no invoice date is kept, as the picker did |
+
+`All`, `All Payment Types`, `All Return Statuses` or a blank value means no filter. An unknown value is rejected with `IllegalArgumentException`.
+
+The response is `PageResponse<PurchaseDto>`. Each row has the same shape as `/allPurchase`, including `supplierName`, `purchaseDetails` with `availableStock`, and the outstanding figures from `PurchaseOutstandingCalculator.applyToPurchases`. Stock and outstanding figures are now computed for the page's purchases only. Scope and access are the same as `/allPurchase`: the current warehouse's purchases, or the current pharmacy's if the caller is assigned to it. Requires `PURCHASE/PURCHASE/VIEW`.
+
+Each row also carries `returnedLines`, a new `PurchaseDto` field that only this endpoint sets (it is left out of every other response). It lists `{ productId, batchId, returnedQuantity, returnedFreeQuantity }` for each product and batch of the purchase that has something returned, and is an empty list when nothing is. All rows come from one grouped query per page (`PurchaseReturnDetailsRepository.sumReturnedByPurchaseProductAndBatch`). The picker builds its RETURN STATUS column and step 2's "previously returned" and "eligible" figures from it. These are the same numbers it used to work out in the browser by downloading every purchase and every return.
+
+**Return status.** The filter and `returnedLines` follow the rule the picker used in the browser (`deriveReturnStatus` in `utils/purchaseReturnTotals.ts`). They do not use the stored `purchase.return_status`.
+
+- Every return at the caller's location counts, except a deleted draft, whatever its status. That means drafts and cancelled returns count too.
+- Only the current revision of each line counts (`is_active` null or true).
+- Return lines are matched to purchase lines on product and batch.
+- **Not Returned:** nothing is returned on any line.
+- **Fully Returned:** something is returned, and every line has its quantity and its free quantity returned in full.
+- **Partially Returned:** something is returned, and some line still has quantity or free quantity left.
+
+The stored column is written by `PurchaseReturnServiceImpl.recalculateReturnStatus`, which counts confirmed returns only, so the two can differ for a purchase with a draft or cancelled return. The client counted cancelled returns because it checked an `isCancel` field that `PurchaseReturnDto` has never had. Keeping the screen's behaviour was the requirement, so the server copies that rule. See the known trade-offs.
+
+In SQL this is two `EXISTS` subqueries on the purchase (`PurchaseServiceImpl.returnStatusPredicate`):
+
+- "some line has a positive return line with the same product and batch";
+- "some line where the summed returned quantity, or free quantity, is below what was purchased". The sums are correlated subqueries nested inside it.
+
+**Ordering.** `purchaseId` descending (newest first). `/allPurchase` has no `ORDER BY` (it comes back in whatever order the database returns), so the screen's order was not guaranteed before; a fixed order is needed so pages don't overlap.
+
+**Date search.** The invoice date is matched through `to_char(invoice_date, 'DD-MM-YYYY')`, the format the screen displays, reduced to digits like every fuzzy search. So `03-08-2026`, `03/08/2026` and `0308` all find a purchase invoiced on 3 August 2026.
+
+**Two-step load**, as for the purchase return list. Supplier is fetch-joined in the page query and plain-joined in the count query. The product / batch search is an `EXISTS` subquery on the lines, so a purchase with several matching lines is counted once. Then `findAllByIdInWithDetails` loads the page's lines, products and batches in one query.
+
+### Organization product dropdown (paged)
+
+`GET /product/stock-summary/organization` backs the product search dropdown on Goods Receipt → Add Products. It previously returned every product of the organization in one response (`count` = list size). It now returns one page and accepts:
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `page` | `0` | Zero-based page |
+| `size` | `20` | Page size, capped at 100. The dropdown sends `10` and asks for the next page as the user scrolls to the bottom |
+| `search` | none | Product name, brand name or product ID (fuzzy). The dropdown used to match name or ID in the browser; brand name is new |
+
+The response keeps the same envelope as `/product/stock-summary`: `message`, `count` (now the total across all pages), `data` (this page's rows), `page`, `size` and `totalPages`. Each row keeps the same shape. Scope is unchanged: every product of the caller's organization, with stock taken from the current location (`X-Pharmacy-Id` / `X-Warehouse-Id`). Products with no stock there still appear, with stock `0`. Like the other stock-summary routes it has no method-level `@PreAuthorize`.
+
+**Ordering is unchanged: stock at the current location, highest first.** Stock is not a column on the product, so the service used to load every product and every inventory row of the location, then sort them in Java. The new `orgStockSummarySpec` sorts in the database instead. It orders by a correlated subquery, `COALESCE((SELECT SUM(totalStock) FROM Inventory | WarehouseInventory WHERE product = p AND location = current), 0) DESC`, then product name and product ID as tie-breakers so pages never overlap. The order and the category fetch are set only on the row query, not the count query. The page request is unsorted so Spring Data keeps the spec's order. Stock rows are then loaded for the page's products only (`stockRowsForProducts`), as on `/product/stock-summary`.
 
 `GET /supplier/page` is a new, server-side paged and filtered version of the supplier list screen. `GET /supplier/allSupplier` is untouched: the Goods Receipt and Purchase Return supplier dropdowns and several reports still need every supplier at once.
 
@@ -348,6 +407,8 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `SupplierPaymentController.getPaymentPage` / `getPaymentFilterOptions` (new): `GET /supplier-payments/page` (binds `SupplierPaymentListFilter`) and `GET /supplier-payments/filter-options`.
 - `WarehouseDistributionController.getAll`: accepts `page`, `size` and binds `WarehouseDistributionListFilter` via `@ModelAttribute`; returns `PageResponse<WarehouseDistributionSummaryResponse>` instead of a list.
 - `WarehouseDistributionController.getListFilterOptions` (new): `GET /warehouse/distribution/warehouse/list/filter-options`.
+- `PurchaseController.getPurchasePage` (new): `GET /purchase/page`, accepts `page`, `size` and a `PurchaseListFilter` (`search`, `supplierId`, `paymentType`, `returnStatus`, `fromDate`, `toDate`). `getAllPurchases` is unchanged.
+- `ProductController.getProductStockSummariesByOrganization`: accepts `page`, `size`, `search`; the response gains `page`, `size`, `totalPages`, and `count` becomes the total across all pages.
 - `PurchaseReturnController.getPurchaseReturnPage` (new): `GET /purchase-return/page`, binds `PurchaseReturnListFilter` via `@ModelAttribute`. `getAllPurchaseReturns` is unchanged.
 - `UserDetailsController.getUserPage` (new): `GET /user/page`, binds `UserListFilter` via `@ModelAttribute`.
 - `UserDetailsController.getUserFilterOptions` (new): `GET /user/filter-options`.
@@ -371,6 +432,8 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `SupplierPaymentService.getPaymentPage` / `getPaymentFilterOptions` and their `SupplierPaymentServiceImpl` implementations (new). Private helpers: `paymentListSpec` (purchase location scope, search over payment / invoice / GRN number and supplier name, payment-date range, supplier, payment mode; fetch versus join for the count query), `toListItem` (copies the `SupplierPaymentDto` fields and adds the purchase fields and `totalPaidBefore`), `isAll`.
 - `WarehouseDistributionService.getAll` / `WarehouseDistributionServiceImpl.getAll`: now take `page, size, WarehouseDistributionListFilter` and return `PageResponse<WarehouseDistributionSummaryResponse>`. They call `distributionPage` with the new private `forWarehouseScope`. `distributionPage` / `distributionListSpec` now take the scope as a `Specification` plus optional exact `sourceId` / `destinationId`; the new private `locationEndScope` gives `getBySource` / `getByDestination` the same scope as before. Other new private helpers: `blankToNull`, `toStoreOptions`. The unused `byAllocationDateDesc` was removed.
 - `WarehouseDistributionService.getListFilterOptions` / `WarehouseDistributionServiceImpl.getListFilterOptions` (new): distinct source and destination stores of the list's scope, names resolved in bulk.
+- `PurchaseService.getPurchasePage` / `PurchaseServiceImpl.getPurchasePage` (new): same access check as `getAllPurchases`. Paged query via the new private `purchaseListSpec`: location scope, plus search over supplier, invoice / GRN number, payment type, `to_char` invoice date, and line product / batch through `EXISTS`; fetch versus join for the count query. The spec also handles supplier, payment type, return status (`returnStatusPredicate`, with the helpers `returnedSum` and `countableReturnLine`) and the invoice date range; the filter values are parsed by `parsePaymentTypeFilter` / `parseReturnStatusFilter`. A second query loads the page's lines, then `applyAvailableStock`, `applyToPurchases` and the new `applyReturnedLines` run on the page. `getAllPurchases` is unchanged.
+- `ProductService.getProductStockSummariesByOrganization` / `ProductServiceImpl.getProductStockSummariesByOrganization`: now take `page, size, search` and return `PageResponse<ProductStockSummaryDto>` instead of the full list. The new private `orgStockSummarySpec` does organization scope, search over name / brand / ID, and the stock-descending order (a correlated `SUM` subquery on `Inventory` or `WarehouseInventory`). Stock rows come from `stockRowsForProducts` for the page only, instead of `stockRowsForLocation` for the whole location.
 - `PurchaseReturnService.getPurchaseReturnPage` / `PurchaseReturnServiceImpl.getPurchaseReturnPage` (new): same access check as `getAllPurchaseReturns`, paged query via `purchaseReturnListSpec` (location scope, deleted drafts excluded, search, supplier, supplier state, status with null-as-Confirmed, return-date range with undated rows kept; fetch versus join for the count query), second query for the page's lines, then `applyToReturns` on the page. Private helpers: `parseStatusFilter`, `isAll`. `getAllPurchaseReturns` is unchanged.
 - `UserDetailsService.getUserPage` / `UserDetailsServiceImpl.getUserPage` (new): paged query via `userListSpec`, then a second query to load pharmacies and warehouses for the page's user IDs.
 - `UserDetailsService.getUserFilterOptions` / `UserDetailsServiceImpl.getUserFilterOptions` (new): distinct roles and pharmacy cities, Super Admin rows skipped for non–Super Admin callers.
@@ -386,6 +449,9 @@ The service specifications keep every result scoped to the caller's pharmacy or 
 - `PageResponse` and `FuzzySearch`: new shared DTO/helper classes described above. `FuzzySearch.equalsNormalized` (new) compares a column with a value after the same letters-and-digits reduction, used for the free-text `stockReturnType`.
 - `WarehouseReturnRepository`: now extends `JpaSpecificationExecutor`; the unpaged `findByFromPharmacyId` / `findByToWarehouseId` were replaced by `findAllByIdInWithDetails(ids)`, which fetch-joins lines, products, batches and packaging for one page's IDs.
 - `WarehouseDistributionRepository`: now extends `JpaSpecificationExecutor`; the unpaged `findBySourceTypeAndSourceId`, `findByDestinationTypeAndDestinationId` and `findForWarehouse` were removed (no other callers). New `findSourceStoresForWarehouse` / `findDestinationStoresForWarehouse` (`[type, id]` rows for the filter options).
+- `PurchaseRepository`: now extends `JpaSpecificationExecutor`; new `findAllByIdInWithDetails(ids)`, which fetch-joins lines, products and batches for one page's IDs. `findByPharmacyId` / `findByWarehouseId` are unchanged (still used by `/allPurchase`).
+- `PurchaseReturnDetailsRepository`: new `sumReturnedByPurchaseProductAndBatch(purchaseIds, warehouse, locationId)`, which returns the summed returned and free quantities per purchase, product and batch for `returnedLines`. `findCountableLines` (confirmed only, for the stored status) is unchanged.
+- `ProductDetailsRepository`: no change; `/stock-summary/organization` now uses its existing `JpaSpecificationExecutor` instead of `findByOrganization_OrganizationId`. That finder is still used by `getAllProducts`.
 - `PurchaseReturnRepository`: now extends `JpaSpecificationExecutor`; new `findAllByIdInWithDetails(ids)`, which fetch-joins lines, products and batches for one page's IDs. `findByPharmacyId` / `findByWarehouseId` are unchanged (still used by `/allPurchaseReturn`).
 - `StockAdjustmentRepository`: now extends `JpaSpecificationExecutor`; the unpaged `findByPharmacyId` / `findByWarehouseId` fetch queries were removed (no other callers).
 - `SupplierMasterRepository`: now extends `JpaSpecificationExecutor`; new `findDistinctStatesByPharmacyId` / `findDistinctStatesByWarehouseId`. Existing finders are unchanged (still used by `/allSupplier` and the duplicate check).
@@ -421,6 +487,11 @@ See "Why the new filter and options DTOs were added" above for the reasoning.
 - Supplier `status=Active` includes `BLOCKED` suppliers, because the list screen shows anything not `INACTIVE` as Active. Send `Blocked` to see only blocked suppliers.
 - The purchase return search runs `regexp_replace` on return number, invoice number and supplier name per row, so, like the other fuzzy searches, it can't use a plain index. The `state` filter is an exact match on the trimmed value, case-sensitive.
 - `/purchase-return/allPurchaseReturn` still returns every return with its lines, because the add / edit / view return screens total returned quantities on the client. Moving that total to the server (a "returned so far per purchase line" endpoint) would let those screens stop downloading the whole list.
+- `/stock-summary/organization` orders every page by a correlated `SUM` subquery over the location's inventory rows, evaluated per product of the organization. This replaces loading every product and every stock row into Java, but the database still computes a stock total for each catalog product on each request (the sort can't stop early). An index on the inventory table's `(pharmacy_id, product_id)` / `(warehouse_id, product_id)` keeps that cheap. Search adds `regexp_replace` on three columns, so, like the other fuzzy searches, it can't use a plain index.
+- `/purchase/page` search matches the invoice date through `to_char` and lines through an `EXISTS` with two joins. Both run per row and can't use a plain index.
+- `/purchase/allPurchase` still returns every purchase with its lines. The dashboards aggregate over it on the client; moving those totals to the server would let them stop downloading the whole list.
+- The `/purchase/page` return status follows the picker's rule: every return that is not a deleted draft counts, cancelled ones included. The stored `purchase.return_status` counts confirmed returns only. Counting cancelled returns is very likely a client bug (it checked a field the API never sends), and it means a cancelled return still uses up returnable quantity. It is kept here because the screen's behaviour was not to change. To fix it, add `pr.status <> CANCELLED` to `countableReturnLine` and to `sumReturnedByPurchaseProductAndBatch`.
+- The return status filter evaluates nested correlated subqueries per purchase. That is fine at one location's purchase volume, but it does not use an index on status. If it gets slow, the alternative is a stored status written by the same rule.
 - `role`, `location`, `status` (user list) and `reason` (stock adjustment) are exact, case-sensitive matches. Clients should send the values exactly as `/user/filter-options` or the stored data spell them (for example `Active`, not `active`).
 
 ## Imports and dependencies
@@ -446,4 +517,7 @@ PostgreSQL's built-in `regexp_replace` function is invoked through the JPA Crite
 - `GET /user/all` is unchanged; move the user management screen to `/user/page` + `/user/filter-options` to get server-side paging.
 - **Breaking:** `GET /warehouse/distribution/warehouse/list` now returns a page envelope instead of a bare array, and only the first 20 rows by default. The Transfer Explorer must read `content`, page with `page` / `size`, send its filters as query params, and take the store dropdowns from `/warehouse/list/filter-options` (filtering by store `id`, not name).
 - `GET /purchase-return/allPurchaseReturn` is unchanged. Move only the purchase return list screen to `/purchase-return/page`; keep the add / edit / view return screens on `/allPurchaseReturn`.
+- `GET /purchase/allPurchase` is unchanged. The Goods Receipt list screen and the Add Purchase Return invoice picker move to `/purchase/page`. The picker sends its filters to the server and reads `returnedLines` instead of downloading every return. The Edit, Edit Draft and View Purchase Return screens still use `/purchase-return/allPurchaseReturn`.
+- `/purchase/page` search is wider than the picker's old browser search (invoice number, GRN number, supplier). It also matches payment type, invoice date and line product or batch, and it ignores punctuation.
+- **Breaking:** `GET /product/stock-summary/organization` now returns only the first 20 products by default (`data` is one page; `count` is the total across all pages). Clients must page with `page` / `size` and send `search` to the server; the Goods Receipt product dropdown loads `size=10` and requests the next page on scroll.
   

@@ -33,9 +33,11 @@ public interface ProductService {
     // Category and manufacturer choices for the stock-summary filters.
     ProductStockFilterOptionsDto getProductStockFilterOptions();
 
-    // API 1 (org catalog): all products of the caller's organization, each with the
-    // stock held at the caller's current location, ordered by stock descending
-    List<ProductStockSummaryDto> getProductStockSummariesByOrganization();
+    // API 1 (org catalog): one page of the caller's organization's products, each
+    // with the stock held at the caller's current location, ordered by stock
+    // descending. search (optional) matches product name, brand name and product id.
+    PageResponse<ProductStockSummaryDto> getProductStockSummariesByOrganization(
+            int page, int size, String search);
 
     // Pre-onboard duplicate check: true when a product with the same name, brand and HSN
     // already exists for the caller's organization (mirrors the onboard dedup guard).
