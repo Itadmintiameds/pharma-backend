@@ -21,6 +21,11 @@ import tiameds.pharmabackend.entity.PharmacyDetails;
 import tiameds.pharmabackend.entity.PharmacyOrganization;
 import tiameds.pharmabackend.entity.UserDetails;
 import tiameds.pharmabackend.entity.product.BatchDetails;
+import tiameds.pharmabackend.entity.purchase.Purchase;
+import tiameds.pharmabackend.entity.purchase.PurchaseDetails;
+import tiameds.pharmabackend.entity.warehouse.StockIndentDetails;
+import tiameds.pharmabackend.entity.warehouse.WarehouseInventory;
+import tiameds.pharmabackend.entity.warehouse.StockIndent;
 import tiameds.pharmabackend.entity.product.PackagingDetails;
 import tiameds.pharmabackend.entity.product.ProductDetails;
 import tiameds.pharmabackend.entity.warehouse.Warehouse;
@@ -35,12 +40,17 @@ import tiameds.pharmabackend.repository.PharmacyDetailsRepository;
 import tiameds.pharmabackend.repository.product.BatchDetailsRepository;
 import tiameds.pharmabackend.repository.product.PackagingDetailsRepository;
 import tiameds.pharmabackend.repository.product.ProductDetailsRepository;
+import tiameds.pharmabackend.repository.purchase.PurchaseDetailsRepository;
+import tiameds.pharmabackend.repository.purchase.PurchaseRepository;
+import tiameds.pharmabackend.repository.warehouse.StockIndentRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseDistributionDetailsRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseDistributionRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseDistributionStatusRepository;
+import tiameds.pharmabackend.repository.warehouse.WarehouseInventoryRepository;
 import tiameds.pharmabackend.repository.warehouse.WarehouseRepository;
 import tiameds.pharmabackend.repository.support.FuzzySearch;
 import tiameds.pharmabackend.service.PharmacyOrganizationService;
+import tiameds.pharmabackend.service.warehouse.StockIndentService;
 import tiameds.pharmabackend.service.impl.warehouse.stock.InventoryAdjusters;
 import tiameds.pharmabackend.service.warehouse.WarehouseDistributionService;
 import tiameds.pharmabackend.service.warehouse.stock.InventoryAdjuster;
@@ -75,6 +85,16 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
     private final PharmacyDetailsRepository pharmacyRepository;
     private final PharmacyOrganizationService organizationService;
     private final LocationContextResolver locationContextResolver;
+    private final StockIndentRepository stockIndentRepository;
+    private final PurchaseRepository purchaseRepository;
+    private final PurchaseDetailsRepository purchaseDetailsRepository;
+    private final WarehouseInventoryRepository warehouseInventoryRepository;
+    private final StockIndentService stockIndentService;
+
+    // Stock Indent statuses (StockIndent.stockIndentStatus is a plain string).
+    private static final String STOCK_INDENT_COMPLETED = "COMPLETED";
+    private static final String STOCK_INDENT_PARTIALLY_ALLOCATED = "PARTIALLY_ALLOCATED";
+    private static final String STOCK_INDENT_CLOSED = "CLOSED";
 
     @Override
     public WarehouseDistributionResponse createAllocation(WarehouseDistributionRequest request, UserDetails user) {
@@ -104,6 +124,18 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
         dist.setDistributionType(request.getDistributionType());
         dist.setReference(request.getReference());
         dist.setRemarks(request.getRemarks());
+        dist.setStockIndentId(request.getStockIndentId());
+        // With a linked indent, the invoice number is taken from the purchase that
+        // fulfilled it rather than trusted from the request.
+        if (request.getStockIndentId() != null) {
+            dist.setPurchaseInvoiceNo(purchaseRepository.findByStockIndentId(request.getStockIndentId())
+                    .map(Purchase::getInvoiceNo)
+                    .orElse(null));
+        } else {
+            dist.setPurchaseInvoiceNo(
+                    request.getPurchaseInvoiceNo() == null || request.getPurchaseInvoiceNo().isBlank()
+                            ? null : request.getPurchaseInvoiceNo().trim());
+        }
         dist.setSourceType(request.getSourceType());
         dist.setSourceId(request.getSourceId());
         dist.setDestinationType(request.getDestinationType());
@@ -151,6 +183,9 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
         }
 
         appendStatus(saved, DistributionStatus.DISTRIBUTION_CREATED, actor, now);
+        if (saved.getStockIndentId() != null) {
+            updateStockIndentAllocationStatus(saved.getStockIndentId(), now);
+        }
         log.info("Created distribution {} ({} {} -> {} {}) with {} line(s)",
                 saved.getWarehouseDistributionId(), saved.getSourceType(), saved.getSourceId(),
                 saved.getDestinationType(), saved.getDestinationId(), request.getLines().size());
@@ -342,6 +377,18 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
             byLine.put(lr.getWarehouseDistributionDetailsId(), lr);
         }
         return byLine;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<WarehouseDistributionResponse> getByStockIndentId(Long stockIndentId, UserDetails user) {
+        // Throws unless the caller may open this indent (its warehouse, or the
+        // pharmacy that raised it) — the allocations are shown on that same screen.
+        stockIndentService.getStockIndentById(stockIndentId, user);
+        return distributionRepository.findByStockIndentIdOrderByWarehouseDistributionIdDesc(stockIndentId)
+                .stream()
+                .map(dist -> getById(dist.getWarehouseDistributionId()))
+                .toList();
     }
 
     @Override
@@ -710,6 +757,214 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
 
     @Override
     @Transactional(readOnly = true)
+    public StockIndentInvoiceResponse findStockIndentInvoice(
+            String stockIndentNo, String pharmacyId, UserDetails user) {
+
+        if (stockIndentNo == null || stockIndentNo.isBlank()) {
+            throw new IllegalArgumentException("Stock indent ID is required");
+        }
+
+        Long orgId = organizationService.getUserOrganization(user.getUserId()).getOrganizationId();
+        String requestedPharmacy = pharmacyId == null || pharmacyId.isBlank() ? null : pharmacyId;
+
+        // Same number can exist once per pharmacy: keep only this organization's
+        // indents, and the chosen pharmacy's when one is given.
+        List<StockIndent> matches = stockIndentRepository
+                .findByStockIndentNoIgnoreCase(stockIndentNo.trim())
+                .stream()
+                .filter(si -> si.getFromPharmacyId() != null)
+                .filter(si -> requestedPharmacy == null || requestedPharmacy.equals(si.getFromPharmacyId()))
+                .filter(si -> pharmacyRepository.findById(si.getFromPharmacyId())
+                        .map(PharmacyDetails::getOrganization)
+                        .map(PharmacyOrganization::getOrganizationId)
+                        .filter(orgId::equals)
+                        .isPresent())
+                .toList();
+
+        if (matches.isEmpty()) {
+            throw new ResourceNotFoundException("Stock indent not found: " + stockIndentNo.trim());
+        }
+        if (matches.size() > 1) {
+            throw new IllegalArgumentException("Stock indent " + stockIndentNo.trim()
+                    + " exists for more than one pharmacy; select the destination pharmacy first");
+        }
+
+        StockIndent indent = matches.get(0);
+        StockIndentInvoiceResponse res = new StockIndentInvoiceResponse();
+        res.setStockIndentId(indent.getStockIndentId());
+        res.setStockIndentNo(indent.getStockIndentNo());
+        res.setFromPharmacyId(indent.getFromPharmacyId());
+        res.setFromPharmacyName(resolveStoreName(LocationType.PHARMACY, indent.getFromPharmacyId()));
+        res.setPurchaseInvoiceNo(purchaseRepository.findByStockIndentId(indent.getStockIndentId())
+                .map(Purchase::getInvoiceNo)
+                .orElse(null));
+        return res;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<StockIndentInvoiceProductResponse> getStockIndentInvoiceProducts(
+            Long stockIndentId, String sourceWarehouseId, UserDetails user) {
+
+        if (stockIndentId == null) {
+            throw new IllegalArgumentException("Stock indent id is required");
+        }
+        if (sourceWarehouseId == null || sourceWarehouseId.isBlank()) {
+            throw new IllegalArgumentException("Source warehouse is required");
+        }
+
+        StockIndent indent = stockIndentRepository.findByIdWithDetails(stockIndentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Stock indent not found: " + stockIndentId));
+
+        // Same scoping as the lookup and createAllocation: the indent's pharmacy and the
+        // source warehouse must be in the caller's organization, and a warehouse
+        // manager may only read stock of a warehouse they are mapped to.
+        Long orgId = organizationService.getUserOrganization(user.getUserId()).getOrganizationId();
+        if (indent.getFromPharmacyId() == null
+                || !orgId.equals(organizationIdOf(LocationType.PHARMACY, indent.getFromPharmacyId()))) {
+            throw new ResourceNotFoundException("Stock indent not found: " + stockIndentId);
+        }
+        if (!orgId.equals(organizationIdOf(LocationType.WAREHOUSE, sourceWarehouseId))) {
+            throw new IllegalArgumentException("Source does not belong to your organization");
+        }
+        List<String> managedWarehouses = locationContextResolver.managedWarehouseIds(user);
+        if (!managedWarehouses.isEmpty() && !managedWarehouses.contains(sourceWarehouseId)) {
+            throw new IllegalArgumentException("You can only distribute from a warehouse you are mapped to");
+        }
+
+        // Requested per product, in base units. Indent quantities are in purchase units
+        // of the requested packaging.
+        Map<String, Long> requestedByProduct = new HashMap<>();
+        for (StockIndentDetails d : indent.getStockIndentDetails()) {
+            if (d.getProduct() == null || d.getRequestedQty() == null) continue;
+            requestedByProduct.merge(d.getProduct().getProductId(),
+                    d.getRequestedQty() * unitsPerPack(d.getPackaging()), Long::sum);
+        }
+
+        // Already allocated per product against this indent, ignoring allocations the
+        // destination rejected.
+        Map<String, Long> allocatedByProduct = new HashMap<>();
+        for (WarehouseDistributionDetails line : detailsRepository.findByStockIndentId(stockIndentId)) {
+            if (currentStatus(line.getWarehouseDistribution()) == DistributionStatus.STOCK_REJECTED) continue;
+            if (line.getIssueQuantity() == null) continue;
+            allocatedByProduct.merge(line.getProduct().getProductId(), line.getIssueQuantity(), Long::sum);
+        }
+
+        List<PurchaseDetails> purchaseLines =
+                purchaseDetailsRepository.findByStockIndentIdWithProductGraph(stockIndentId);
+
+        // Source-warehouse stock of every product on the invoice, read in one plain
+        // (non-locking) query — this is a read-only view, unlike dispatch, which locks
+        // the row it deducts from. Keyed by batch + packaging (packaging may be null).
+        Set<String> productIds = purchaseLines.stream()
+                .map(pd -> pd.getProduct().getProductId())
+                .collect(Collectors.toSet());
+        Map<String, Long> stockByBatchAndPackaging = new HashMap<>();
+        if (!productIds.isEmpty()) {
+            for (WarehouseInventory inv : warehouseInventoryRepository
+                    .findStockForProducts(sourceWarehouseId, productIds)) {
+                if (inv.getBatch() == null || inv.getTotalStock() == null) continue;
+                stockByBatchAndPackaging.merge(
+                        stockKey(inv.getBatch().getBatchId(), inv.getPackaging()),
+                        inv.getTotalStock(), Long::sum);
+            }
+        }
+
+        List<StockIndentInvoiceProductResponse> rows = new ArrayList<>();
+        for (PurchaseDetails pd : purchaseLines) {
+            ProductDetails product = pd.getProduct();
+            BatchDetails batch = pd.getBatch();
+            // A warehouse purchase leaves the line's own packaging empty and books the
+            // stock under the batch's packaging, so that is the one to match and show.
+            PackagingDetails packaging = batch != null && batch.getPackagingDetails() != null
+                    ? batch.getPackagingDetails()
+                    : pd.getPackaging();
+            long contains = unitsPerPack(packaging);
+            String productId = product.getProductId();
+
+            long requested = requestedByProduct.getOrDefault(productId, 0L);
+            long allocated = allocatedByProduct.getOrDefault(productId, 0L);
+            long available = batch == null ? 0L
+                    : stockByBatchAndPackaging.getOrDefault(stockKey(batch.getBatchId(), packaging), 0L);
+
+            StockIndentInvoiceProductResponse row = new StockIndentInvoiceProductResponse();
+            row.setProductId(productId);
+            row.setProductName(product.getProductName());
+            row.setPackagingId(packaging == null ? null : packaging.getPackagingId());
+            row.setBatchId(batch == null ? null : batch.getBatchId());
+            row.setBatchNo(batch == null ? null : batch.getBatchNumber());
+            row.setExpiryDate(batch == null ? null : batch.getExpiryDate());
+            row.setPurchaseUnit(packaging == null ? null : packaging.getPurchaseUnit());
+            row.setSmallestUnit(packaging == null || packaging.getPurchaseSmallestUnit() == null
+                    ? null : packaging.getPurchaseSmallestUnit().getPurchaseSmallestUnitName());
+            row.setUnitContains(contains);
+            row.setPurchasedQty(pd.getPurchaseQuantity() == null ? 0L : pd.getPurchaseQuantity() * contains);
+            row.setRequestedQty(requested);
+            row.setAllocatedQty(allocated);
+            row.setPendingQty(Math.max(0L, requested - allocated));
+            row.setAvailableQty(Math.max(0L, available));
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    /**
+     * After an allocation against a Stock Indent is saved: COMPLETED once every product
+     * the indent asked for has been allocated in full (across all its non-rejected
+     * allocations), otherwise PARTIALLY_ALLOCATED. Quantities are compared in base
+     * units, since the indent asks in packs and allocations are kept in base units.
+     * A CLOSED indent keeps its status.
+     */
+    private void updateStockIndentAllocationStatus(Long stockIndentId, LocalDateTime now) {
+        StockIndent indent = stockIndentRepository.findByIdWithDetails(stockIndentId).orElse(null);
+        if (indent == null || STOCK_INDENT_CLOSED.equalsIgnoreCase(indent.getStockIndentStatus())) {
+            return;
+        }
+
+        Map<String, Long> requestedByProduct = new HashMap<>();
+        for (StockIndentDetails d : indent.getStockIndentDetails()) {
+            if (d.getProduct() == null || d.getRequestedQty() == null || d.getRequestedQty() <= 0) continue;
+            requestedByProduct.merge(d.getProduct().getProductId(),
+                    d.getRequestedQty() * unitsPerPack(d.getPackaging()), Long::sum);
+        }
+
+        // The JPQL query flushes first, so it already sees the lines just saved.
+        Map<String, Long> allocatedByProduct = new HashMap<>();
+        for (WarehouseDistributionDetails line : detailsRepository.findByStockIndentId(stockIndentId)) {
+            if (currentStatus(line.getWarehouseDistribution()) == DistributionStatus.STOCK_REJECTED) continue;
+            if (line.getIssueQuantity() == null) continue;
+            allocatedByProduct.merge(line.getProduct().getProductId(), line.getIssueQuantity(), Long::sum);
+        }
+
+        boolean fullyAllocated = !requestedByProduct.isEmpty()
+                && requestedByProduct.entrySet().stream()
+                        .allMatch(e -> allocatedByProduct.getOrDefault(e.getKey(), 0L) >= e.getValue());
+
+        indent.setStockIndentStatus(fullyAllocated ? STOCK_INDENT_COMPLETED : STOCK_INDENT_PARTIALLY_ALLOCATED);
+        indent.setLastUpdatedOn(now);
+        stockIndentRepository.save(indent);
+        log.info("Stock indent {} is now {}", stockIndentId, indent.getStockIndentStatus());
+    }
+
+    private static String stockKey(String batchId, PackagingDetails packaging) {
+        return batchId + "|" + (packaging == null ? "" : packaging.getPackagingId());
+    }
+
+    private static long unitsPerPack(PackagingDetails packaging) {
+        Long contains = packaging == null ? null : packaging.getPurchaseUnitContains();
+        return contains == null || contains <= 0 ? 1L : contains;
+    }
+
+    // Statuses are appended per transition, so the last one is the current one.
+    private static DistributionStatus currentStatus(WarehouseDistribution dist) {
+        List<WarehouseDistributionStatus> statuses = dist.getStatuses();
+        return statuses == null || statuses.isEmpty()
+                ? null
+                : statuses.get(statuses.size() - 1).getWarehouseDistributionStatus();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public String peekNextAllocationNo(UserDetails user) {
         // Preview the next number for the acting user's organization — same sequence
         // the authoritative number will be drawn from at create time.
@@ -889,6 +1144,12 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
             }
         }
 
+        // A linked stock indent, when given, must exist.
+        if (request.getStockIndentId() != null
+                && !stockIndentRepository.existsById(request.getStockIndentId())) {
+            throw new ResourceNotFoundException("Stock indent not found: " + request.getStockIndentId());
+        }
+
         for (WarehouseDistributionLineRequest line : request.getLines()) {
             if (line.getIssueQuantity() == null || line.getIssueQuantity() <= 0) {
                 throw new IllegalArgumentException("Issue quantity must be positive for every line");
@@ -960,6 +1221,8 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
         res.setDistributionType(dist.getDistributionType());
         res.setReference(dist.getReference());
         res.setRemarks(dist.getRemarks());
+        res.setStockIndentId(dist.getStockIndentId());
+        res.setPurchaseInvoiceNo(dist.getPurchaseInvoiceNo());
         res.setSourceType(dist.getSourceType());
         res.setSourceId(dist.getSourceId());
         res.setSourceName(resolveStoreName(dist.getSourceType(), dist.getSourceId()));
@@ -994,6 +1257,8 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
         WarehouseDistributionSummaryResponse row = new WarehouseDistributionSummaryResponse();
         row.setWarehouseDistributionId(d.getWarehouseDistributionId());
         row.setAllocationNo(d.getAllocationNo());
+        row.setStockIndentId(d.getStockIndentId());
+        row.setPurchaseInvoiceNo(d.getPurchaseInvoiceNo());
         // Incoming when this warehouse is the destination; otherwise it's the one
         // that requested/ships the stock.
         boolean incoming = d.getDestinationType() == LocationType.WAREHOUSE

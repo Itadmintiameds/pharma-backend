@@ -13,6 +13,8 @@ import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionSourceKpiRespons
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionSummaryResponse;
 import tiameds.pharmabackend.dto.warehouse.WarehouseDistributionLineResponse;
 import tiameds.pharmabackend.dto.warehouse.DamagedStockResponse;
+import tiameds.pharmabackend.dto.warehouse.StockIndentInvoiceProductResponse;
+import tiameds.pharmabackend.dto.warehouse.StockIndentInvoiceResponse;
 import tiameds.pharmabackend.entity.UserDetails;
 
 import java.time.LocalDate;
@@ -36,6 +38,22 @@ public interface WarehouseDistributionService {
     WarehouseDistributionResponse createAllocation(WarehouseDistributionRequest request, UserDetails user);
 
     /**
+     * Look up a Stock Indent by number within the acting user's organization and
+     * return the invoice number of the purchase linked to it. Indent numbers restart
+     * per pharmacy, so {@code pharmacyId} (optional) narrows the match to one
+     * pharmacy's indent when the same number exists for several.
+     */
+    StockIndentInvoiceResponse findStockIndentInvoice(String stockIndentNo, String pharmacyId, UserDetails user);
+
+    /**
+     * Lines of the purchase linked to a Stock Indent, each with the indent's requested,
+     * already-allocated and pending quantity for its product and the stock of its batch
+     * available in {@code sourceWarehouseId}. All quantities are in base units.
+     */
+    List<StockIndentInvoiceProductResponse> getStockIndentInvoiceProducts(
+            Long stockIndentId, String sourceWarehouseId, UserDetails user);
+
+    /**
      * OUT leg: deduct dispatched quantities from the source, record PRODUCTS_DISPATCHED.
      * The request carries the quantities actually shipped (which may be less than the
      * issued quantity) and an optional per-line remark; any line omitted from it
@@ -53,6 +71,12 @@ public interface WarehouseDistributionService {
 
     /** Read one distribution with its lines and current status. */
     WarehouseDistributionResponse getById(Long distributionId);
+
+    /**
+     * Allocations raised against a Stock Indent (newest first), each with its lines.
+     * The caller must be able to open the indent itself.
+     */
+    List<WarehouseDistributionResponse> getByStockIndentId(Long stockIndentId, UserDetails user);
 
     /**
      * One page of the distributions the acting user's warehouse is involved in —

@@ -15,6 +15,9 @@ public class WarehouseDistributionRequest {
     private String reference;
     private String remarks;
 
+    private Long stockIndentId;           // optional: the StockIndent this allocation is raised against
+    private String purchaseInvoiceNo;     // optional: invoice number of the purchase the stock came from
+
     private LocationType sourceType;      // WAREHOUSE or PHARMACY
     private String sourceId;              // warehouse_id or pharmacy_id
     private LocationType destinationType; // WAREHOUSE or PHARMACY

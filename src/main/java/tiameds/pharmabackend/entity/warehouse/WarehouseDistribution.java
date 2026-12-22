@@ -86,6 +86,12 @@ public class WarehouseDistribution {
     @Column(name = "allocation_requested_by")   // requesting warehouse id
     private String allocationRequestedBy;
 
+    @Column(name = "stock_indent_id")       // StockIndent this allocation is raised against, if any
+    private Long stockIndentId;
+
+    @Column(name = "purchase_invoice_no")   // invoice number of the purchase this stock came from
+    private String purchaseInvoiceNo;
+
     @Column(name = "created_by")
     private String createdBy;
 

@@ -90,6 +90,8 @@ public class PurchaseServiceImpl implements PurchaseService {
 
     private static final String STOCK_INDENT_CLOSED = "CLOSED";
     private static final String STOCK_INDENT_COMPLETED = "COMPLETED";
+    private static final String STOCK_INDENT_PENDING = "PENDING";
+    private static final String STOCK_INDENT_PURCHASED = "PURCHASED";
 
 
     @Override
@@ -321,6 +323,15 @@ public class PurchaseServiceImpl implements PurchaseService {
 
         purchase.setStockIndentId(stockIndentId);
         purchase.setDestinationPharmacyId(indent.getFromPharmacyId());
+
+        // The indent's stock has now been bought in. Only a still-pending indent moves
+        // to PURCHASED; one already (partially) allocated keeps that further status.
+        // Runs in the purchase's transaction, so a failed purchase leaves it unchanged.
+        if (status.isEmpty() || STOCK_INDENT_PENDING.equals(status)) {
+            indent.setStockIndentStatus(STOCK_INDENT_PURCHASED);
+            indent.setLastUpdatedOn(LocalDateTime.now());
+            stockIndentRepository.save(indent);
+        }
     }
 
 

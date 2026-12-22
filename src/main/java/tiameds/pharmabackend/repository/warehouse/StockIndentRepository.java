@@ -37,6 +37,10 @@ public interface StockIndentRepository extends JpaRepository<StockIndent, Long> 
     """)
     List<StockIndent> findByToWarehouseId(@Param("warehouseId") String warehouseId);
 
+    // Indent numbers restart per pharmacy, so one number can match several
+    // indents; callers narrow the result by organization / pharmacy.
+    List<StockIndent> findByStockIndentNoIgnoreCase(String stockIndentNo);
+
     @Query("""
         SELECT si
         FROM StockIndent si

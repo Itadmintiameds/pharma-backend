@@ -17,6 +17,8 @@ public class WarehouseDistributionResponse {
     private String distributionType;
     private String reference;
     private String remarks;
+    private Long stockIndentId;
+    private String purchaseInvoiceNo;
 
     private LocationType sourceType;
     private String sourceId;

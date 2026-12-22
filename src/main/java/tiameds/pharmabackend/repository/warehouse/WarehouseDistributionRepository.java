@@ -15,6 +15,9 @@ import java.util.List;
 public interface WarehouseDistributionRepository extends JpaRepository<WarehouseDistribution, Long>,
         JpaSpecificationExecutor<WarehouseDistribution> {
 
+    // Allocations raised against one Stock Indent, newest first.
+    List<WarehouseDistribution> findByStockIndentIdOrderByWarehouseDistributionIdDesc(Long stockIndentId);
+
     // The list screen (/warehouse/list) is now paged through JpaSpecificationExecutor
     // (WarehouseDistributionServiceImpl#getAll), with the same scope as the old
     // findForWarehouse: OUTGOING (requested by this warehouse) plus INCOMING (it is

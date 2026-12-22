@@ -10,6 +10,7 @@ import tiameds.pharmabackend.entity.purchase.Purchase;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface PurchaseRepository extends JpaRepository<Purchase, Long>,
@@ -92,6 +93,9 @@ public interface PurchaseRepository extends JpaRepository<Purchase, Long>,
 
     // One Stock Indent can be linked to only one purchase.
     boolean existsByStockIndentId(Long stockIndentId);
+
+    // The purchase (if any) that fulfilled a Stock Indent — at most one, see above.
+    Optional<Purchase> findByStockIndentId(Long stockIndentId);
 
     // Stock Indents already used by a purchase, so the Goods Receipt dropdown
     // can leave them out.
