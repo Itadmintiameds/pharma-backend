@@ -17,6 +17,18 @@ import java.util.List;
 public interface WarehouseDistributionDetailsRepository
         extends JpaRepository<WarehouseDistributionDetails, Long> {
 
+    // Every allocation line raised against a Stock Indent, to work out how much of
+    // the indent has already been allocated.
+    @Query("""
+        SELECT d
+        FROM WarehouseDistributionDetails d
+        JOIN FETCH d.warehouseDistribution w
+        JOIN FETCH d.product
+        LEFT JOIN FETCH d.packaging
+        WHERE w.stockIndentId = :stockIndentId
+    """)
+    List<WarehouseDistributionDetails> findByStockIndentId(@Param("stockIndentId") Long stockIndentId);
+
     // all allocation lines for one distribution (iterated during dispatch/receive)
     List<WarehouseDistributionDetails> findByWarehouseDistribution_WarehouseDistributionId(
             Long warehouseDistributionId

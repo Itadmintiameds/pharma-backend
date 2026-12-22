@@ -39,6 +39,59 @@ public class WarehouseDistributionController {
                 distributionService.peekNextAllocationNo(currentUser.getUser())));
     }
 
+    // Stock Indent lookup for the Create Allocation form: the indent matching the
+    // typed number (within the caller's organization) and its purchase invoice no.
+    // pharmacyId optionally narrows it to one pharmacy, since indent numbers
+    // restart per pharmacy.
+    @PreAuthorize("@access.has('WAREHOUSE_DISTRIBUTION/WAREHOUSE_DISTRIBUTION/CREATE')")
+    @GetMapping("/stock-indent-invoice")
+    public ResponseEntity<?> stockIndentInvoice(
+            @RequestParam String stockIndentNo,
+            @RequestParam(required = false) String pharmacyId,
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        return ResponseEntity.ok(distributionService.findStockIndentInvoice(
+                stockIndentNo, pharmacyId, currentUser.getUser()));
+    }
+
+    // Lines of the purchase linked to a Stock Indent, with the indent's requested /
+    // allocated / pending quantity and the batch stock in the source warehouse —
+    // the "Products from Purchase Invoice" table on Create Allocation step 4.
+    @PreAuthorize("@access.has('WAREHOUSE_DISTRIBUTION/WAREHOUSE_DISTRIBUTION/CREATE')")
+    @GetMapping("/stock-indent/{stockIndentId}/invoice-products")
+    public ResponseEntity<?> stockIndentInvoiceProducts(
+            @PathVariable Long stockIndentId,
+            @RequestParam String sourceId,
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        return ResponseEntity.ok(distributionService.getStockIndentInvoiceProducts(
+                stockIndentId, sourceId, currentUser.getUser()));
+    }
+
+    // Allocations raised against a Stock Indent, with their lines — the "Allocation
+    // Details" card on the Stock Indent view.
+    @PreAuthorize("@access.has('STOCK_INDENT/STOCK_INDENT/VIEW')")
+    @GetMapping("/stock-indent/{stockIndentId}/allocations")
+    public ResponseEntity<?> stockIndentAllocations(
+            @PathVariable Long stockIndentId,
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        return ResponseEntity.ok(distributionService.getByStockIndentId(
+                stockIndentId, currentUser.getUser()));
+    }
+
     // Create an allocation (DISTRIBUTION_CREATED)
     @PreAuthorize("@access.has('WAREHOUSE_DISTRIBUTION/WAREHOUSE_DISTRIBUTION/CREATE')")
     @PostMapping("/create")

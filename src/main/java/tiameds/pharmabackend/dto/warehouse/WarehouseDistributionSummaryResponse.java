@@ -13,6 +13,8 @@ public class WarehouseDistributionSummaryResponse {
 
     private Long warehouseDistributionId;
     private String allocationNo;
+    private Long stockIndentId;
+    private String purchaseInvoiceNo;
 
     // Relative to the acting warehouse: OUTGOING (it requested/ships) or INCOMING
     // (it is the destination). Lets a merged list distinguish the two.
