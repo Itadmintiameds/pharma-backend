@@ -32,3 +32,4 @@ Add new scripts at the bottom. Fill in each environment's date when the script i
 | # | File | What it does | Added | Dev | Test | Prod |
 |---|---|---|---|---|---|---|
 | 1 | `migration_product_edit_feature_map.sql` | Gives the Products feature (Products module) the EDIT permission, by adding the missing row to `pharma_feature_permission` | 2026-12-22 | pending | pending | pending |
+| 2 | `migration_stock_indent_module.sql` | Adds the Stock Indent module, its `STOCK_INDENT` feature, and VIEW, CREATE and EDIT on it (`pharma_module`, `pharma_feature`, `pharma_feature_permission`), so the `/stock-indent` endpoints can be granted to users | 2026-12-22 | pending | pending | pending |

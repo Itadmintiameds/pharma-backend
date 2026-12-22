@@ -23,7 +23,7 @@ INSERT INTO public.pharma_permission (permission_id, permission_name) VALUES
     (7, 'EXPORT')
 ON CONFLICT (permission_id) DO NOTHING;
 
--- Modules (1..14, in display order)
+-- Modules (1..15, in display order)
 INSERT INTO public.pharma_module (module_id, module_name) VALUES
     (1, 'Purchase'),
     (2, 'Sales'),
@@ -38,7 +38,8 @@ INSERT INTO public.pharma_module (module_id, module_name) VALUES
     (11, 'Warehouse Return'),
     (12, 'Supplier Master'),
     (13, 'Supplier Payment'),
-    (14, 'Stock Adjustment')
+    (14, 'Stock Adjustment'),
+    (15, 'Stock Indent')
 ON CONFLICT (module_name) DO NOTHING;
 
 -- Features (one per module, feature_id aligned to module_id)
@@ -56,7 +57,8 @@ INSERT INTO public.pharma_feature (feature_id, module_id, feature_name, feature_
     (11, 11, 'Warehouse Return',     'WAREHOUSE_RETURN'),
     (12, 12, 'Supplier Master',      'SUPPLIER_MASTER'),
     (13, 13, 'Supplier Payment',     'SUPPLIER_PAYMENT'),
-    (14, 14, 'Stock Adjustment',     'STOCK_ADJUSTMENT')
+    (14, 14, 'Stock Adjustment',     'STOCK_ADJUSTMENT'),
+    (15, 15, 'Stock Indent',         'STOCK_INDENT')
 ON CONFLICT (feature_code) DO NOTHING;
 
 -- Feature -> Permission mapping (allowed permissions per feature)
@@ -90,7 +92,9 @@ INSERT INTO public.pharma_feature_permission (feature_id, permission_id) VALUES
     -- Supplier Payment: View, Create
     (13, 1), (13, 2),
     -- Stock Adjustment: View, Create
-    (14, 1), (14, 2)
+    (14, 1), (14, 2),
+    -- Stock Indent: View, Create, Edit
+    (15, 1), (15, 2), (15, 3)
 ON CONFLICT (feature_id, permission_id) DO NOTHING;
 
 -- GST masters
