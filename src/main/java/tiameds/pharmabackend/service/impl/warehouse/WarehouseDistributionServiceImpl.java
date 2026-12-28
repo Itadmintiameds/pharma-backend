@@ -767,7 +767,7 @@ public class WarehouseDistributionServiceImpl implements WarehouseDistributionSe
         Long orgId = organizationService.getUserOrganization(user.getUserId()).getOrganizationId();
         String requestedPharmacy = pharmacyId == null || pharmacyId.isBlank() ? null : pharmacyId;
 
-        // Same number can exist once per pharmacy: keep only this organization's
+        // Older indents can share a number (it used to restart per pharmacy): keep only this organization's
         // indents, and the chosen pharmacy's when one is given.
         List<StockIndent> matches = stockIndentRepository
                 .findByStockIndentNoIgnoreCase(stockIndentNo.trim())

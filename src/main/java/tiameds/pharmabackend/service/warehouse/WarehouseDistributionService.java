@@ -39,8 +39,8 @@ public interface WarehouseDistributionService {
 
     /**
      * Look up a Stock Indent by number within the acting user's organization and
-     * return the invoice number of the purchase linked to it. Indent numbers restart
-     * per pharmacy, so {@code pharmacyId} (optional) narrows the match to one
+     * return the invoice number of the purchase linked to it. Indent numbers used to restart
+     * per pharmacy, so for older indents {@code pharmacyId} (optional) narrows the match to one
      * pharmacy's indent when the same number exists for several.
      */
     StockIndentInvoiceResponse findStockIndentInvoice(String stockIndentNo, String pharmacyId, UserDetails user);

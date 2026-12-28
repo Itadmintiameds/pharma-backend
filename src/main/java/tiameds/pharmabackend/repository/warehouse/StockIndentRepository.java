@@ -37,8 +37,8 @@ public interface StockIndentRepository extends JpaRepository<StockIndent, Long> 
     """)
     List<StockIndent> findByToWarehouseId(@Param("warehouseId") String warehouseId);
 
-    // Indent numbers restart per pharmacy, so one number can match several
-    // indents; callers narrow the result by organization / pharmacy.
+    // New indent numbers are unique, but indents raised while numbers restarted
+    // per pharmacy can share one; callers narrow the result by organization / pharmacy.
     List<StockIndent> findByStockIndentNoIgnoreCase(String stockIndentNo);
 
     @Query("""
@@ -51,17 +51,16 @@ public interface StockIndentRepository extends JpaRepository<StockIndent, Long> 
     """)
     Optional<StockIndent> findByIdWithDetails(@Param("stockIndentId") Long stockIndentId);
 
-    // Incremental stock-indent-number sequence, scoped per pharmacy (mirrors
-    // WarehouseReturnRepository.findLatestStockReturnNo).
+    // Incremental stock-indent-number sequence, shared by every pharmacy so a
+    // number names exactly one indent (SI-2026-00001 from one pharmacy, then
+    // SI-2026-00002 from another).
     @Query("""
         SELECT si.stockIndentNo
         FROM StockIndent si
         WHERE si.stockIndentNo LIKE CONCAT(:prefix, '%')
-          AND si.fromPharmacyId = :pharmacyId
         ORDER BY si.stockIndentNo DESC
     """)
     List<String> findLatestStockIndentNo(
             @Param("prefix") String prefix,
-            @Param("pharmacyId") String pharmacyId,
             Pageable pageable);
 }

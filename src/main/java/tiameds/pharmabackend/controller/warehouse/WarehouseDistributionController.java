@@ -42,7 +42,7 @@ public class WarehouseDistributionController {
     // Stock Indent lookup for the Create Allocation form: the indent matching the
     // typed number (within the caller's organization) and its purchase invoice no.
     // pharmacyId optionally narrows it to one pharmacy, since indent numbers
-    // restart per pharmacy.
+    // used to restart per pharmacy (older indents can still share one).
     @PreAuthorize("@access.has('WAREHOUSE_DISTRIBUTION/WAREHOUSE_DISTRIBUTION/CREATE')")
     @GetMapping("/stock-indent-invoice")
     public ResponseEntity<?> stockIndentInvoice(

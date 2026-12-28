@@ -79,7 +79,7 @@ public class StockIndentServiceImpl implements StockIndentService {
         stockIndent.setStockIndentId(null);
         stockIndent.setFromPharmacyId(pharmacyId);
         stockIndent.setToWarehouseId(warehouseId);
-        stockIndent.setStockIndentNo(generateStockIndentNo(pharmacyId));
+        stockIndent.setStockIndentNo(generateStockIndentNo());
         stockIndent.setStockIndentDate(now);
         stockIndent.setRequestedBy(persistentUser.getUserId());
         // Every new indent is raised as PENDING; the status is not read from the request.
@@ -337,14 +337,14 @@ public class StockIndentServiceImpl implements StockIndentService {
         return pharmacyId;
     }
 
-    private String generateStockIndentNo(String pharmacyId) {
+    // One sequence for all pharmacies, so no two indents share a number.
+    private String generateStockIndentNo() {
 
         int year = LocalDate.now().getYear();
         String prefix = "SI-" + year + "-";
 
         List<String> latest = stockIndentRepository.findLatestStockIndentNo(
                 prefix,
-                pharmacyId,
                 PageRequest.of(0, 1)
         );
 
